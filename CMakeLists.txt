@@ -162,11 +162,11 @@ add_dependencies(${CMAKE_PROJECT_NAME} gost-restreamer-build-version)
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/plugin-main.cpp src/obs/obs-frontend.cpp src/obs/obs-frontend.hpp)
 target_compile_features(${CMAKE_PROJECT_NAME} PRIVATE cxx_std_20)
-target_link_libraries(
+target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE gost-restreamer-core OBS::libobs OBS::obs-frontend-api Qt6::Network)
+set_target_properties(
   ${CMAKE_PROJECT_NAME}
-  PRIVATE gost-restreamer-core OBS::libobs OBS::obs-frontend-api Qt6::Network
+  PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON CXX_EXTENSIONS OFF
 )
-set_target_properties(${CMAKE_PROJECT_NAME} PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON CXX_EXTENSIONS OFF)
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
 
 include(CTest)

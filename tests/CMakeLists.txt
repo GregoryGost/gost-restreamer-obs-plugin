@@ -68,7 +68,32 @@ gost_add_offline_test(diagnostics unit/diagnostics-page-test.cpp)
 gost_add_offline_test(chat-api contract/chat-api-test.cpp)
 gost_add_offline_test(chat-feed integration/chat-feed-test.cpp)
 
-foreach(name IN ITEMS lifecycle backend-readonly dto sse state settings network connection stats-baseline obs-stop operations configuration-api configuration configuration-ui settings-preferences fallback-api fallback fallback-ui diagnostics chat-api chat-feed)
+foreach(
+  name
+  IN
+  ITEMS
+    lifecycle
+    backend-readonly
+    dto
+    sse
+    state
+    settings
+    network
+    connection
+    stats-baseline
+    obs-stop
+    operations
+    configuration-api
+    configuration
+    configuration-ui
+    settings-preferences
+    fallback-api
+    fallback
+    fallback-ui
+    diagnostics
+    chat-api
+    chat-feed
+)
   # Определения компилятора закрепляют пути фикстур/локализаций и явных временных файлов.
   # ENVIRONMENT задаётся целиком для каждого теста, включая lifecycle: TEMP/TMP не наследуют AppData.
   target_compile_definitions(
@@ -81,7 +106,8 @@ foreach(name IN ITEMS lifecycle backend-readonly dto sse state settings network 
   set_tests_properties(
     gost-restreamer.${name}
     PROPERTIES
-      ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORM_PLUGIN_PATH=${GOST_QT_TEST_ROOT}/plugins/platforms;TEMP=${PROJECT_SOURCE_DIR}/build/tmp;TMP=${PROJECT_SOURCE_DIR}/build/tmp"
+      ENVIRONMENT
+        "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORM_PLUGIN_PATH=${GOST_QT_TEST_ROOT}/plugins/platforms;TEMP=${PROJECT_SOURCE_DIR}/build/tmp;TMP=${PROJECT_SOURCE_DIR}/build/tmp"
   )
 endforeach()
 
@@ -90,12 +116,26 @@ if(NOT IS_DIRECTORY "${GOST_QT_TEST_ROOT}/bin")
 endif()
 # Тестовый Qt используется только процессами CTest; его библиотеки не включаются в поставку плагина.
 set_tests_properties(
-  gost-restreamer.lifecycle gost-restreamer.backend-readonly
-  gost-restreamer.dto gost-restreamer.sse gost-restreamer.state gost-restreamer.settings
-  gost-restreamer.network gost-restreamer.connection gost-restreamer.stats-baseline
-  gost-restreamer.obs-stop gost-restreamer.operations
-  gost-restreamer.configuration-api gost-restreamer.configuration gost-restreamer.configuration-ui
-  gost-restreamer.settings-preferences gost-restreamer.fallback-api gost-restreamer.fallback gost-restreamer.fallback-ui
-  gost-restreamer.diagnostics gost-restreamer.chat-api gost-restreamer.chat-feed
+  gost-restreamer.lifecycle
+  gost-restreamer.backend-readonly
+  gost-restreamer.dto
+  gost-restreamer.sse
+  gost-restreamer.state
+  gost-restreamer.settings
+  gost-restreamer.network
+  gost-restreamer.connection
+  gost-restreamer.stats-baseline
+  gost-restreamer.obs-stop
+  gost-restreamer.operations
+  gost-restreamer.configuration-api
+  gost-restreamer.configuration
+  gost-restreamer.configuration-ui
+  gost-restreamer.settings-preferences
+  gost-restreamer.fallback-api
+  gost-restreamer.fallback
+  gost-restreamer.fallback-ui
+  gost-restreamer.diagnostics
+  gost-restreamer.chat-api
+  gost-restreamer.chat-feed
   PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${GOST_QT_TEST_ROOT}/bin"
 )
