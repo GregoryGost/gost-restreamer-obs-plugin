@@ -89,6 +89,10 @@ public:
 	const QString &profileUuid() const noexcept;
 	// Возвращает заимствованный реестр UUID с изменяемыми именами и путями профилей.
 	const QMap<QString, ProfileRecord> &profiles() const noexcept;
+	// Проверяет, что после перезапуска текущий каталог однозначно восстановит тот же UUID из файла.
+	bool hasSavedProfile(const QString &uuid) const;
+	// Возвращает UUID профилей из последней успешной загрузки или записи основного файла.
+	QStringList savedProfileUuids() const;
 	// Ищет точную пару без дополнительной нормализации; пустая строка означает отсутствие привязки.
 	QString selectedStream(const QString &origin, const QString &profileUuid) const;
 	// bool у методов изменения означает принятие допустимого значения в RAM, а не успешный save().
@@ -157,6 +161,8 @@ private:
 	QString errorKey_;
 	// Реестр устойчивых UUID и отображаемых атрибутов профилей OBS.
 	QMap<QString, ProfileRecord> profiles_;
+	// Копия реестра с диска позволяет отличить подтверждённое сохранение профиля от изменений в RAM.
+	QMap<QString, ProfileRecord> savedProfiles_;
 	// Выбор Stream по каждой паре origin/UUID профиля, без серверных секретов.
 	QMap<QString, QMap<QString, QString>> bindings_;
 	// UUID профиля последнего подтверждённого наблюдения.

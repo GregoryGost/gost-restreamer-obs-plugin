@@ -271,8 +271,8 @@ void DiagnosticsPageTest::integratesIntoTheExistingManagementPage()
 	auto *pages = window.findChild<QStackedWidget *>(QStringLiteral("managementPages"));
 	QVERIFY(navigation);
 	QVERIFY(pages);
-	QCOMPARE(navigation->count(), 8);
-	QCOMPARE(pages->count(), 8);
+	QCOMPARE(navigation->count(), 9);
+	QCOMPARE(pages->count(), 9);
 	navigation->setCurrentRow(5);
 	QCOMPARE(pages->currentIndex(), 5);
 	QCOMPARE(window.findChildren<DiagnosticsPage *>().size(), 1);

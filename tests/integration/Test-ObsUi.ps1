@@ -4,7 +4,8 @@
 .DESCRIPTION
 Запускается вспомогательным процессом в интерактивном Windows-сеансе. До действий проверяет PID, путь,
 время старта и принадлежность HWND/AutomationElement. Выполняет действия только над этим экземпляром:
-показывает/перемещает Dock, открывает окно, проверяет навигацию, повторное открытие и минимизацию.
+показывает/перемещает Dock, проверяет пункт оверлея и его оконную защиту, открывает окно управления
+и проверяет навигацию, повторное открытие и минимизацию.
 Идентичность загруженной DLL и Qt проверяется по модулям процесса, не по наличию файлов рядом.
 Выдаёт JSON результата, а при отказе — ограниченную диагностику собственных окон и throw.
 .PARAMETER ObsProcessId
@@ -62,6 +63,8 @@ public static class ObsWindowInspection {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr deviceContext, uint flags);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)] public static extern int GetClassNameW(IntPtr window, StringBuilder name, int count);
+    [DllImport("user32.dll")] public static extern bool GetWindowDisplayAffinity(IntPtr window, out uint affinity);
 }
 '@
 Add-Type -TypeDefinition $nativeSource
@@ -118,8 +121,10 @@ function Assert-OwnedElement {
     Assert-OwnedProcess
     $elementProcessId = $Element.Current.ProcessId
     if ($elementProcessId -ne $ObsProcessId) {
-        [pscustomobject]@{ Check = 'ObsUiOwnership'; ActualPID = $elementProcessId; ExpectedPID = $ObsProcessId
+        # diagnostic остаётся в stderr, чтобы конвейеры поиска возвращали только UIA-объекты.
+        $diagnostic = [pscustomobject]@{ Check = 'ObsUiOwnership'; ActualPID = $elementProcessId; ExpectedPID = $ObsProcessId
             CallerScriptLineNumber = $MyInvocation.ScriptLineNumber } | ConvertTo-Json -Compress
+        [Console]::Error.WriteLine($diagnostic)
         throw 'Элемент интерфейса не принадлежит тестовому процессу OBS.'
     }
 }
@@ -131,11 +136,11 @@ $dockMenuExpandState = $null
 # toolsMenuNames задаёт штатные имена меню OBS с отображаемой мнемоникой и без неё.
 $toolsMenuNames = if ($russian) { @('Сервис (T)', 'Сервис') } else { @('Tools') }
 $title = if ($russian) { 'GOST Restreamer — Управление и настройки' } else { 'GOST Restreamer — Management and settings' }
-# pages задаёт независимый порядок восьми разделов, включая самостоятельные группы и профили.
+# pages задаёт независимый порядок девяти разделов, включая «Чаты».
 $pages = if ($russian) {
-    @('Потоки', 'Выходы', 'Группы кодирования', 'Профили', 'Заглушки', 'Диагностика', 'Настройки', 'Расширенные')
+    @('Потоки', 'Выходы', 'Группы кодирования', 'Профили', 'Заглушки', 'Диагностика', 'Чаты', 'Настройки', 'Расширенные')
 } else {
-    @('Streams', 'Outputs', 'Encoding groups', 'Profiles', 'Fallback', 'Diagnostics', 'Settings', 'Advanced')
+    @('Streams', 'Outputs', 'Encoding groups', 'Profiles', 'Fallback', 'Diagnostics', 'Chats', 'Settings', 'Advanced')
 }
 $processCondition = [System.Windows.Automation.PropertyCondition]::new(
     [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $ObsProcessId)
@@ -155,8 +160,10 @@ function Get-ManagementWindows {
         Assert-OwnedElement $root
         $candidates = @($root) + @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $processCondition))
         foreach ($candidate in $candidates) {
-            Assert-OwnedElement $candidate
-            if ($candidate.Current.Name.StartsWith('GOST Restreamer — ', [StringComparison]::Ordinal)) {
+            # Свойства размонтируемых элементов могут временно смениться сразу после закрытия меню.
+            if ($candidate.Current.ProcessId -eq $ObsProcessId -and
+                $candidate.Current.Name.StartsWith('GOST Restreamer — ', [StringComparison]::Ordinal)) {
+                Assert-OwnedElement $candidate
                 $identity = $candidate.GetRuntimeId() -join ':'
                 if (-not $seen.ContainsKey($identity)) {
                     $seen[$identity] = $true
@@ -501,6 +508,81 @@ function Prepare-OwnedMainForeground {
     return [pscustomobject]@{ Requested = $requested; Verified = $false }
 }
 
+function Get-VisibleOwnedChatOverlays {
+    # Отбирает только видимый нативный оверлей подтверждённого OBS по имени его класса.
+    Assert-OwnedProcess
+    # overlays содержит HWND собственного экземпляра. visitor добавляет подходящие окна без действий над ними.
+    $overlays = [Collections.Generic.List[long]]::new()
+    $visitor = [ObsWindowInspection+WindowVisitor] {
+        param([IntPtr] $window, [IntPtr] $parameter)
+        # owner отличает принадлежащее тесту окно от оверлеев других процессов.
+        $owner = [uint32]0
+        $null = [ObsWindowInspection]::GetWindowThreadProcessId($window, [ref]$owner)
+        if ($owner -eq $ObsProcessId -and [ObsWindowInspection]::IsWindowVisible($window)) {
+            # className содержит точное Win32-имя окна независимо от локали OBS.
+            $className = [Text.StringBuilder]::new(256)
+            $null = [ObsWindowInspection]::GetClassNameW($window, $className, $className.Capacity)
+            if ($className.ToString() -ceq 'GOSTRestreamerChatOverlay') { $overlays.Add($window.ToInt64()) }
+        }
+        return $true
+    }
+    $null = [ObsWindowInspection]::EnumWindows($visitor, [IntPtr]::Zero)
+    $overlays.ToArray()
+}
+
+function Test-OwnedChatOverlayMenu {
+    # Проверяет показ и скрытие независимого оверлея при закрытом окне управления. Main должен быть в foreground.
+    # initialForeground подтверждает принадлежность и готовность главного окна до действий меню.
+    $initialForeground = Prepare-OwnedMainForeground -ObservationSeconds 20
+    if (-not $initialForeground.Verified) { throw 'Не удалось подготовить собственное меню оверлея.' }
+    if ([ObsWindowInspection]::GetDpiForWindow([IntPtr]::new($MainWindowHandle)) -ne 96) {
+        throw 'Для проверки оверлея требуется масштаб Windows 100 %.'
+    }
+    if (@(Get-VisibleOwnedChatOverlays).Count -ne 0) { throw 'Оверлей виден сразу после запуска.' }
+    # menuNames и overlayName задают штатный пункт OBS и локализованное действие плагина.
+    $menuNames = if ($russian) { @('Док-панели (D)', 'Док-панели') } else { @('Docks') }
+    $overlayName = if ($russian) { 'Оверлей чата' } else { 'Chat overlay' }
+    # menuItem ограничивает поиск UIA пунктами меню. overlayItem дополнительно проверяет имя.
+    $menuItem = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::MenuItem)
+    $overlayItem = [System.Windows.Automation.AndCondition]::new($menuItem,
+        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $overlayName))
+    # menus содержит единственное верхнее меню «Док-панели» собственного OBS.
+    $menus = @($main.FindAll([System.Windows.Automation.TreeScope]::Descendants, $menuItem) |
+        Where-Object { $_.Current.Name -cin $menuNames })
+    if ($menus.Count -ne 1) { throw 'Не подтверждено штатное меню «Док-панели».' }
+    Assert-OwnedElement $menus[0]
+    # expand представляет раскрытие штатного меню, invoke на его действии зависит от открытия меню.
+    $expand = $menus[0].GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+    # visible задаёт ожидаемую видимость сначала после показа, затем после скрытия.
+    foreach ($visible in @($true, $false)) {
+        Assert-OwnedElement $menus[0]
+        $expand.Expand()
+        Wait-Condition {
+            @($menus[0].FindAll([System.Windows.Automation.TreeScope]::Descendants, $overlayItem)).Count -eq 1
+        } 'Пункт «Оверлей чата» отсутствует в штатном меню.'
+        # overlayAction принадлежит верхнему меню и адресуется только по подтверждённому UIA PID.
+        $overlayAction = @($menus[0].FindAll([System.Windows.Automation.TreeScope]::Descendants, $overlayItem))[0]
+        Assert-OwnedElement $overlayAction
+        $overlayAction.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Wait-Condition { @(Get-VisibleOwnedChatOverlays).Count -eq [int]$visible } 'Видимость оверлея не изменилась.'
+        if ($visible) {
+            # overlay связывает свойства защиты и масштаба с точным видимым окном теста.
+            $overlay = [IntPtr]::new([long](@(Get-VisibleOwnedChatOverlays)[0]))
+            # owner повторно подтверждает PID перед чтением свойств. affinity получает флаг защиты окна.
+            $owner = [uint32]0
+            $affinity = [uint32]0
+            $null = [ObsWindowInspection]::GetWindowThreadProcessId($overlay, [ref]$owner)
+            if ($owner -ne $ObsProcessId -or [ObsWindowInspection]::GetDpiForWindow($overlay) -ne 96 -or
+                -not [ObsWindowInspection]::GetWindowDisplayAffinity($overlay, [ref]$affinity) -or $affinity -ne 0x11) {
+                throw 'Свойства видимого оверлея не подтверждают WDA_EXCLUDEFROMCAPTURE при масштабе 100 %.'
+            }
+            if ([ObsWindowInspection]::GetForegroundWindow() -eq $overlay) { throw 'Оверлей перехватил фокус.' }
+        }
+    }
+    return [pscustomobject]@{ ShowHideVerified = $true; Affinity = $affinity; Dpi = 96 }
+}
+
 $foregroundBeforeDock = Prepare-OwnedMainForeground -ObservationSeconds 20
 if (-not $foregroundBeforeDock.Verified) {
     try { Write-UiDiagnostics 'Не подтверждено foreground-предусловие собственного меню Dock.' } catch { }
@@ -547,6 +629,8 @@ if ($Launch -eq 1) {
 Assert-DockObservations
 $dockScreenshot = Save-OwnedDockImage
 if (@(Get-ManagementWindows).Count -ne 0) { throw 'Расширенное окно создано до выбора пункта меню Сервис.' }
+# chatOverlay фиксирует нативные свойства при показе и скрытии до открытия окна управления.
+$chatOverlay = Test-OwnedChatOverlayMenu
 # foregroundBeforeInitialToolsMenu сохраняет проверенное предусловие первого открытия из меню.
 $foregroundBeforeInitialToolsMenu = Invoke-ToolsMenuManagement
 Wait-Condition { @(Get-VisibleManagementWindows).Count -eq 1 } 'Расширенное окно не открылось.'
@@ -713,6 +797,7 @@ try {
         Launch = $Launch; DockVisibilityRestored = ($Launch -eq 2); DockPositionVerified = ($Launch -eq 2)
         DockLeft = $dockPosition.Left; DockTop = $dockPosition.Top; DockStreamAndIdleVerified = $true
         DockScreenshot = $dockScreenshot
+        ChatOverlay = $chatOverlay
         Pages = $pages.Count; ToolsMenuReuse = $true; DockSettingsAbsent = $true; CloseHideReopen = $true; MinimizeRestore = $minimizeVerified
         ReopenedHandle = $reopenedHandle; NativeHandleRecreated = ($reopenedHandle -ne $managementHandle)
         SelectedSectionPreserved = $true

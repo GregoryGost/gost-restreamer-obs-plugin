@@ -27,6 +27,8 @@ public:
 	QWidget *mainWindow() const override;
 	// Добавляет title через Frontend API и возвращает QAction меню OBS без передачи владения.
 	QAction *addToolsMenuAction(const QString &title) override;
+	// Создаёт переключатель оверлея в штатном верхнем меню «Док-панели», если оно доступно.
+	QAction *addDocksMenuAction(const QString &title) override;
 	// Регистрирует виджет как Dock id/title; при успехе владение получает OBS.
 	bool addDock(const char *id, const QString &title, QWidget *widget) override;
 	// Удаляет Dock id через Frontend API вместе с его виджетом.

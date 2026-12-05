@@ -66,6 +66,9 @@ public:
 	// Добавляет title в меню «Сервис» и возвращает заимствованный QAction, принадлежащий меню OBS.
 	// При отказе возвращает nullptr; владелец плагина удаляет пункт до конца Exit, если OBS ещё не удалил его.
 	virtual QAction *addToolsMenuAction(const QString &title) = 0;
+	// Добавляет title как переключатель в меню «Док-панели». Возвращает заимствованный QAction,
+	// который плагин удаляет до конца Exit, либо nullptr, если адаптер не поддерживает это меню.
+	virtual QAction *addDocksMenuAction(const QString &) { return nullptr; }
 	// Успешная регистрация передаёт владение виджетом OBS; удаление Dock уничтожает его синхронно.
 	// При отказе регистрации владение остаётся у вызывающей стороны.
 	virtual bool addDock(const char *id, const QString &title, QWidget *widget) = 0;

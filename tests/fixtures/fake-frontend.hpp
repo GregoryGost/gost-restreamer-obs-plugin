@@ -73,6 +73,18 @@ public:
 		return managementAction.data();
 	}
 
+	// Добавляет независимый переключатель, когда сценарий создал штатное меню док-панелей.
+	QAction *addDocksMenuAction(const QString &title) override
+	{
+		recordCall();
+		if (!docksMenu)
+			return nullptr;
+		chatOverlayAction = docksMenu->addAction(title);
+		chatOverlayAction->setCheckable(true);
+		chatOverlayAction->setObjectName(QStringLiteral("gostRestreamerChatOverlay"));
+		return chatOverlayAction.data();
+	}
+
 	// Синхронно удаляет Dock id вместе с дочерним содержимым и записывает порядок очистки.
 	void removeDock(const char *id) override
 	{
@@ -209,6 +221,10 @@ public:
 	QPointer<QMenu> toolsMenu;
 	// Зарегистрированный пункт управления принадлежит меню, а фикстура только отслеживает его жизнь.
 	QPointer<QAction> managementAction;
+	// Наличие штатного меню док-панелей контролирует конкретный сценарий.
+	QPointer<QMenu> docksMenu;
+	// Пункт оверлея принадлежит меню и должен удаляться в Exit, пока host ещё жив.
+	QPointer<QAction> chatOverlayAction;
 	// Последняя подпись, переданная на регистрацию в «Сервис».
 	QString toolsMenuTitle;
 	// Порядок приобретения Dock, пункта меню и подписки.

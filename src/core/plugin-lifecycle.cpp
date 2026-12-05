@@ -8,6 +8,7 @@
 #include "core/restream-controller.hpp"
 #include "core/configuration-controller.hpp"
 #include "core/fallback-controller.hpp"
+#include "core/chat-controller.hpp"
 #include "obs/frontend.hpp"
 #include "obs/obs-controller.hpp"
 #include "ui/management-window.hpp"
@@ -63,6 +64,7 @@ public:
 									  *restream);
 		fallback =
 			std::make_unique<FallbackController>(*stateStore, *configurationApi, *configuration, *restream);
+		chat = std::make_unique<ChatController>(frontend, *settings, options.settingsFile, notificationText);
 		// Три владельца намерений публикуют отказ после проверки владельца шага; наблюдение StateStore окна не создаёт.
 		connect(restream.get(), &RestreamController::operationFailed, this,
 			[this](const OperationFailure &failure) { presentOperationFailure(failure); });
@@ -72,7 +74,12 @@ public:
 			[this](const OperationFailure &failure) { presentOperationFailure(failure); });
 		connect(controller.get(), &OBSController::profileObserved, connection.get(),
 			&ConnectionController::observeProfile);
-		// Изменение предпочтений действует на будущие HTTP-задания всех трёх областей.
+		// Второй обработчик получает UUID, уже разрешённый ConnectionController для этого события OBS.
+		connect(controller.get(), &OBSController::profileObserved, this, [this] {
+			chat->selectProfile(stateStore->profileResolved() ? stateStore->dockContext().profileUuid
+									  : QString{});
+		});
+		// Изменение предпочтений действует на новые REST-запросы медиа и чата.
 		connect(settings.get(), &SettingsStore::changed, this, [this] { applyClientPreferences(); });
 		applyClientPreferences();
 		// diagnostic принимает только закрытые категории и числа, без адресов, payload и серверных сообщений.
@@ -95,6 +102,7 @@ public:
 	~Runtime() override
 	{
 		shutdownPresenter();
+		chat->shutdown();
 		fallback->shutdown();
 		configuration->shutdown();
 		restream->shutdown();
@@ -184,6 +192,7 @@ public:
 		apiClient->setHttpTimeoutMs(timeoutMs);
 		commandApi->setHttpTimeoutMs(timeoutMs);
 		configurationApi->setHttpTimeoutMs(timeoutMs);
+		chat->setHttpTimeoutSeconds(settings->httpTimeoutSeconds());
 	}
 
 	// Возвращает имя закрытого HTTP-метода без пользовательских строк.
@@ -349,6 +358,8 @@ public:
 	std::unique_ptr<ConfigurationController> configuration;
 	// fallback заимствует configurationApi и ConfigurationController и уничтожается раньше обоих.
 	std::unique_ptr<FallbackController> fallback;
+	// chat заимствует SettingsStore и Frontend и синхронно освобождает окно, меню и сетевые ресурсы.
+	std::unique_ptr<ChatController> chat;
 	// dock отслеживает переданный OBS виджет; managementWindow отслеживает скрываемое расширенное окно.
 	// Оба окна могут быть удалены родителем OBS; QPointer не продлевает их жизнь.
 	QPointer<RestreamDock> dock;
@@ -424,6 +435,7 @@ bool PluginLifecycle::load()
 		// Пункт «Сервис» открывает прежнее единственное окно; удаление Runtime отключает обработчик.
 		connect(runtime_->managementAction.data(), &QAction::triggered, runtime_.get(),
 			[this] { openManagementWindow(); });
+		runtime_->chat->installMenu();
 		frontend_.addEventCallback(&PluginLifecycle::frontendEvent, this);
 		callbackRegistered_ = true;
 		return true;
@@ -445,6 +457,7 @@ void PluginLifecycle::shutdown() noexcept
 	if (runtime_) {
 		// Окно и доставка отказов завершаются до сервисов и любых callbacks отмены.
 		runtime_->shutdownPresenter();
+		runtime_->chat->shutdown();
 		// Останавливаем чтение OBS и сетевые обновления, пока общее состояние ещё существует.
 		runtime_->fallback->shutdown();
 		runtime_->configuration->shutdown();
@@ -492,7 +505,8 @@ void PluginLifecycle::openManagementWindow()
 		if (!runtime_->managementWindow) {
 			runtime_->managementWindow = new ManagementWindow(
 				*runtime_->stateStore, text_, frontend_.mainWindow(), runtime_->connection.get(),
-				runtime_->restream.get(), runtime_->configuration.get(), runtime_->fallback.get());
+				runtime_->restream.get(), runtime_->configuration.get(), runtime_->fallback.get(),
+				runtime_->chat.get());
 		}
 		// window замечает удаление родителем OBS или shutdown во вложенном подтверждении showEvent.
 		const QPointer<ManagementWindow> window = runtime_->managementWindow;

@@ -1,3 +1,5 @@
+#include "core/chat-preferences-store.hpp"
+#include "fixtures/chat-wire.hpp"
 #include "fixtures/fake-frontend.hpp"
 #include "fixtures/api-json.hpp"
 #include "fixtures/http-server.hpp"
@@ -9,6 +11,7 @@
 #include "core/settings-store.hpp"
 #include "core/state-store.hpp"
 #include "ui/management-window.hpp"
+#include "ui/chat-overlay-window.hpp"
 #include "ui/restream-dock.hpp"
 #include "ui/status-label.hpp"
 #include "api/api-client.hpp"
@@ -25,6 +28,7 @@
 #include <QElapsedTimer>
 #include <QLineEdit>
 #include <QLabel>
+#include <QImage>
 #include <QListView>
 #include <QListWidget>
 #include <QMap>
@@ -372,6 +376,22 @@ private slots:
 	void managementWindowIsLazyAndReused_data();
 	// Окно создаётся лениво, переживает закрытие и повторно используется без новых общих сервисов.
 	void managementWindowIsLazyAndReused();
+	// Задаёт наличие штатного меню док-панелей.
+	void chatMenuAndSubscriptionOutliveManagement_data();
+	// Проверяет независимые сети и переключатель оверлея до открытия и после закрытия окна управления.
+	void chatMenuAndSubscriptionOutliveManagement();
+	// Проверяет независимые альфа-слои и отступы по пикселям рабочего кадра оверлея.
+	void chatOverlayRendersIndependentOpacity();
+	// Задаёт коды площадок и цвета непрозрачных участков их логотипов.
+	void chatOverlayDrawsProviderIcons_data();
+	// Проверяет, что в кадр вошёл ресурс нужной площадки и на него действует непрозрачность текста.
+	void chatOverlayDrawsProviderIcons();
+	// Задаёт распространённые варианты перевода строки в сообщении.
+	void chatOverlayPreservesLineBreaksAndBoldAuthor_data();
+	// Проверяет жирное имя над телом сообщения и пустую строку внутри текста.
+	void chatOverlayPreservesLineBreaksAndBoldAuthor();
+	// Проверяет интервал между двумя записями и нижнюю привязку ленты.
+	void chatOverlaySpacesMessages();
 	// Компактный Dock не содержит настройки и не превращается в окно управления.
 	void dockStaysCompact();
 	// Задаёт обе локали постоянного списка назначений и независимых Output.
@@ -513,7 +533,7 @@ void PluginLifecycleTest::advancedSettingsDraftRequiresSaveAndCancel()
 	// url остаётся независимым черновиком другой страницы даже при Cancel или Save расширенных параметров.
 	auto *url = window.findChild<QLineEdit *>(QStringLiteral("apiUrl"));
 	QVERIFY(navigation && retries && timeout && log && save && cancel && message && url);
-	navigation->setCurrentRow(7);
+	navigation->setCurrentRow(8);
 	QVERIFY(save->isVisible() && cancel->isVisible());
 	QCOMPARE(save->text(),
 		 locale == QStringLiteral("ru-RU") ? QStringLiteral("Сохранить") : QStringLiteral("Save"));
@@ -545,7 +565,7 @@ void PluginLifecycleTest::advancedSettingsDraftRequiresSaveAndCancel()
 	log->setCurrentIndex(1);
 	state.setObsState(QStringLiteral("Updated profile"), true);
 	navigation->setCurrentRow(5);
-	navigation->setCurrentRow(7);
+	navigation->setCurrentRow(8);
 	window.hide();
 	window.show();
 	QCOMPARE(retries->value(), -1);
@@ -660,7 +680,7 @@ void PluginLifecycleTest::advancedSettingsFailedSaveCanRetryWithoutEditing()
 	// message показывает отказ записи обычным текстом и ошибочным смысловым цветом.
 	auto *message = window.findChild<QLabel *>(QStringLiteral("advancedSettingsMessage"));
 	QVERIFY(navigation && retries && timeout && log && save && cancel && message);
-	navigation->setCurrentRow(7);
+	navigation->setCurrentRow(8);
 	QVERIFY(QFile::setPermissions(path, QFileDevice::ReadOwner));
 	// restorePermissions снимает запрет даже после раннего выхода из проверки, сохраняя очистку WorkspaceTemp.
 	const auto restorePermissions =
@@ -728,7 +748,7 @@ void PluginLifecycleTest::advancedSettingsWithoutControllerAreDisabled()
 	// navigation выбирает расширенные параметры; name адресует каждое обязательное поле или действие.
 	auto *navigation = window.findChild<QListWidget *>(QStringLiteral("managementNavigation"));
 	QVERIFY(navigation);
-	navigation->setCurrentRow(7);
+	navigation->setCurrentRow(8);
 	for (const auto *name : {"sseRejectionRetries", "httpTimeoutSeconds", "clientLogMode",
 				 "advancedSettingsSaveButton", "advancedSettingsCancelButton"}) {
 		// widget принадлежит показанной форме и обязан быть недоступен без контроллера.
@@ -790,7 +810,7 @@ void PluginLifecycleTest::settingsDraftRequiresSaveAndCancelIsLocal()
 	// message показывает локализованную ошибку формы обычным текстом.
 	auto *message = window.findChild<QLabel *>(QStringLiteral("settingsMessage"));
 	QVERIFY(navigation && url && save && cancel && message);
-	navigation->setCurrentRow(6);
+	navigation->setCurrentRow(7);
 	// original и requestCount фиксируют состояние диска и сети после подтверждённой подписки.
 	const auto original = settingsFileBytes(path);
 	// requestCount сохраняет количество запросов до редактирования формы.
@@ -878,7 +898,7 @@ void PluginLifecycleTest::settingsSaveAppliesChangedOriginWithoutReconnectForEqu
 	// advancedSave применяет три дополнительных предпочтения независимо от черновика URL.
 	auto *advancedSave = window.findChild<QPushButton *>(QStringLiteral("advancedSettingsSaveButton"));
 	QVERIFY(navigation && url && save && cancel && retries && timeout && log && advancedSave);
-	navigation->setCurrentRow(6);
+	navigation->setCurrentRow(7);
 	// firstRequests фиксирует исходную подписку; original фиксирует точные байты настроек до нормализации.
 	const auto firstRequests = first.requests.size();
 	// original сохраняет байты preferences до проверяемых действий формы.
@@ -896,7 +916,7 @@ void PluginLifecycleTest::settingsSaveAppliesChangedOriginWithoutReconnectForEqu
 	}
 	state.setConnection(first.origin().toString(), gost::ConnectionStatus::Connected);
 	url->setText(second.origin().toString());
-	navigation->setCurrentRow(7);
+	navigation->setCurrentRow(8);
 	QVERIFY(retries->isEnabled() && timeout->isEnabled() && log->isEnabled());
 	retries->setValue(-1);
 	timeout->setValue(25);
@@ -913,7 +933,7 @@ void PluginLifecycleTest::settingsSaveAppliesChangedOriginWithoutReconnectForEqu
 	QCOMPARE(restored.httpTimeoutSeconds(), 25);
 	QVERIFY(restored.detailedLogging());
 	QCOMPARE(url->text(), second.origin().toString());
-	navigation->setCurrentRow(6);
+	navigation->setCurrentRow(7);
 	QTest::mouseClick(cancel, Qt::LeftButton);
 	QCOMPARE(url->text(), first.origin().toString());
 	QCOMPARE(settings.sseRejectionRetries(), -1);
@@ -1001,7 +1021,7 @@ void PluginLifecycleTest::settingsSaveRetriesSameOriginAfterTerminalStop()
 	// save явно применяет допустимый черновик или повторяет остановленное подключение.
 	auto *save = window.findChild<QPushButton *>(QStringLiteral("settingsSaveButton"));
 	QVERIFY(navigation && url && save);
-	navigation->setCurrentRow(6);
+	navigation->setCurrentRow(7);
 	QCOMPARE(url->text(), server.origin().toString());
 	QVERIFY(save->isEnabled());
 	QCOMPARE(subscriptions, 1);
@@ -2622,19 +2642,18 @@ void PluginLifecycleTest::managementNavigationHasLocalizedPagesAndIcons_data()
 {
 	QTest::addColumn<QString>("locale");
 	QTest::addColumn<QStringList>("pages");
-	QTest::newRow("russian") << QStringLiteral("ru-RU") << QStringList{QStringLiteral("Потоки"),
-									   QStringLiteral("Выходы"),
-									   QStringLiteral("Группы кодирования"),
-									   QStringLiteral("Профили"),
-									   QStringLiteral("Заглушки"),
-									   QStringLiteral("Диагностика"),
-									   QStringLiteral("Настройки"),
-									   QStringLiteral("Расширенные")};
+	QTest::newRow("russian")
+		<< QStringLiteral("ru-RU")
+		<< QStringList{
+			   QStringLiteral("Потоки"),  QStringLiteral("Выходы"),    QStringLiteral("Группы кодирования"),
+			   QStringLiteral("Профили"), QStringLiteral("Заглушки"),  QStringLiteral("Диагностика"),
+			   QStringLiteral("Чаты"),    QStringLiteral("Настройки"), QStringLiteral("Расширенные")};
 	QTest::newRow("english") << QStringLiteral("en-US")
 				 << QStringList{QStringLiteral("Streams"),         QStringLiteral("Outputs"),
 						QStringLiteral("Encoding groups"), QStringLiteral("Profiles"),
 						QStringLiteral("Fallback"),        QStringLiteral("Diagnostics"),
-						QStringLiteral("Settings"),        QStringLiteral("Advanced")};
+						QStringLiteral("Chats"),           QStringLiteral("Settings"),
+						QStringLiteral("Advanced")};
 }
 
 // Проверяет отдельные локализованные страницы и сохранение действующих сообщений настроек.
@@ -3417,10 +3436,10 @@ void PluginLifecycleTest::partialStreamListWarnsAndAllowsSelection()
 	// advancedSave явно применяет лимит перед первой сетевой подпиской сценария.
 	auto *advancedSave = window.findChild<QPushButton *>(QStringLiteral("advancedSettingsSaveButton"));
 	QVERIFY(navigation && selector && message && retries && advancedSave);
-	navigation->setCurrentRow(6);
+	navigation->setCurrentRow(7);
 	QVERIFY(selector->isVisible());
 	QVERIFY(!retries->isVisible());
-	navigation->setCurrentRow(7);
+	navigation->setCurrentRow(8);
 	QVERIFY(retries->isVisible());
 	QVERIFY(retries->isEnabled());
 	QCOMPARE(retries->value(), 3);
@@ -3431,7 +3450,7 @@ void PluginLifecycleTest::partialStreamListWarnsAndAllowsSelection()
 	// restored независимо читает preferences после записи из интерфейса.
 	gost::SettingsStore restored(path);
 	QCOMPARE(restored.sseRejectionRetries(), -1);
-	navigation->setCurrentRow(6);
+	navigation->setCurrentRow(7);
 
 	controller.connectToServer(origin);
 	QTRY_VERIFY_WITH_TIMEOUT(firstSubscription.socket, 3000);
@@ -3472,6 +3491,367 @@ void PluginLifecycleTest::partialStreamListWarnsAndAllowsSelection()
 	QCOMPARE(state.selectedStreamId(), QStringLiteral("received"));
 	QVERIFY(message->text().contains(text("Stream.ListIncomplete")));
 	controller.shutdown();
+}
+
+void PluginLifecycleTest::chatMenuAndSubscriptionOutliveManagement_data()
+{
+	QTest::addColumn<bool>("hasDocksMenu");
+	QTest::newRow("docks-menu") << true;
+	QTest::newRow("missing-docks-menu") << false;
+}
+
+void PluginLifecycleTest::chatMenuAndSubscriptionOutliveManagement()
+{
+	// hasDocksMenu различает штатное меню док-панелей и Frontend без этого пункта входа.
+	QFETCH(bool, hasDocksMenu);
+	// temp изолирует настройки профиля; media и chat используют два независимых порта loopback.
+	WorkspaceTemp temp(QStringLiteral("chat-lifecycle"));
+	QVERIFY(temp.isValid());
+	HttpServer media;
+	HttpServer chat;
+	QVERIFY(media.listen() && chat.listen());
+	// mediaEvents и chatEvents наблюдают раздельные подписки. Число запросов фиксирует их повторное открытие.
+	QList<HttpServer::Request> mediaEvents;
+	QList<HttpServer::Request> chatEvents;
+	// Лямбда media обслуживает действительные запросы готовности и медиаподписку.
+	media.handler = [&](const HttpServer::Request &request) {
+		if (request.target.startsWith("/api/v1/health/ready"))
+			HttpServer::reply(request, R"({"status":"ready","reason":""})");
+		else if (request.target.startsWith("/api/v1/system/capabilities"))
+			HttpServer::reply(request, fixture::capabilities());
+		else if (request.target.startsWith("/api/v1/streams"))
+			HttpServer::reply(request, fixture::page({fixture::stream()}));
+		else if (request.target.startsWith("/api/v1/events/snapshot"))
+			HttpServer::reply(request, R"({"cursor":"media-base","sessions":[],"gpu":null})");
+		else if (request.target.startsWith("/api/v1/events?")) {
+			mediaEvents.append(request);
+			HttpServer::stream(request, ": heartbeat\n\n");
+		} else {
+			HttpServer::reply(request, {}, 404);
+		}
+	};
+	// Лямбда chat поддерживает независимую подписку, а на повторный снимок отвечает отказом.
+	chat.handler = [&](const HttpServer::Request &request) {
+		if (request.target == "/api/v1/chat/streams/chat-stream/snapshot") {
+			if (chatEvents.isEmpty())
+				HttpServer::reply(request, chat_fixture::snapshot("chat-stream", "chat-base"));
+			else
+				HttpServer::reply(request, R"({"status":403,"title":"Forbidden"})", 403,
+						  "application/problem+json");
+		} else if (request.target == "/api/v1/chat/streams/chat-stream/events?cursor=chat-base") {
+			chatEvents.append(request);
+			HttpServer::stream(request, ": heartbeat\n\n");
+		} else if (request.target == "/api/v1/chat/streams/chat-stream/test/stop") {
+			HttpServer::reply(request, {}, 204);
+		} else {
+			HttpServer::reply(request, {}, 404);
+		}
+	};
+	// frontend владеет имитацией главного окна и воспроизводит действующую штатную трансляцию.
+	FakeFrontend frontend;
+	frontend.streaming = true;
+	if (hasDocksMenu)
+		frontend.docksMenu = frontend.host->menuBar()->addMenu(QStringLiteral("Док-панели"));
+	// mediaPath и chatPath принадлежат одной portable-конфигурации внутри временного каталога.
+	const auto mediaPath = temp.filePath(QStringLiteral("settings.json"));
+	const auto chatPath = temp.filePath(QStringLiteral("chat-settings.json"));
+	{
+		// settings создаёт сохранённую пару имени и каталога, result подтверждает UUID.
+		gost::SettingsStore settings(mediaPath);
+		const auto result =
+			settings.observeProfile(gost::FrontendEvent::FinishedLoading,
+						{frontend.profile, frontend.profilePath, {frontend.profile}, true});
+		QVERIFY(result.resolved);
+		QVERIFY(settings.setServerOrigin(media.origin().toString()));
+		QVERIFY(settings.hasSavedProfile(result.uuid));
+		// preferences хранит ссылку чата, чей порт отличается от media origin.
+		gost::ChatPreferencesStore preferences(chatPath);
+		QVERIFY(preferences.store(
+			result.uuid, {chat.origin().toString() + QStringLiteral("/chat/overlay?stream_id=chat-stream")},
+			settings.profiles().keys(), settings.savedProfileUuids(),
+			settings.hasSavedProfile(result.uuid)));
+	}
+	// lifecycle проверяет запуск и завершение Runtime без настоящего процесса OBS.
+	gost::PluginLifecycle lifecycle(frontend, localeLookup(), {QStringLiteral("1.2.3"), mediaPath});
+	QVERIFY(lifecycle.load());
+	frontend.emitEvent(gost::FrontendEvent::FinishedLoading);
+	QVERIFY(managementWindows().isEmpty());
+	QTRY_COMPARE_WITH_TIMEOUT(mediaEvents.size(), 1, 3000);
+	QTRY_COMPARE_WITH_TIMEOUT(chatEvents.size(), 1, 3000);
+	// action наблюдает пункт, которым владеет штатное меню, и обнуляется при его удалении на EXIT.
+	QPointer<QAction> action = frontend.chatOverlayAction;
+	QCOMPARE(bool(action), hasDocksMenu);
+	if (action) {
+		QVERIFY(frontend.docksMenu->actions().contains(action.data()));
+		QCOMPARE(action->text(), QStringLiteral("Оверлей чата"));
+		QVERIFY(action->isCheckable());
+		QVERIFY(!action->isChecked());
+		action->trigger();
+		QVERIFY(managementWindows().isEmpty());
+		QVERIFY(!action->isChecked());
+	}
+	lifecycle.openManagementWindow();
+	QCOMPARE(managementWindows().size(), 1);
+	// window и state остаются доступными после скрытия, пока Runtime не получил Exit.
+	QPointer<gost::ManagementWindow> window = managementWindows().front();
+	QPointer<gost::StateStore> state = lifecycle.stateStore();
+	// chatPage ограничивает поиск параметрами чата. placement открывает рамку для перетаскивания.
+	// overlayStatus показывает, почему в offscreen нельзя войти в режим размещения.
+	auto *chatPage = window->findChild<QWidget *>(QStringLiteral("chatPage"));
+	auto *placement = window->findChild<QPushButton *>(QStringLiteral("chatOverlayPlacementButton"));
+	auto *overlayStatus = window->findChild<QLabel *>(QStringLiteral("chatOverlayStatus"));
+	QVERIFY(chatPage && placement && overlayStatus);
+	QCOMPARE(chatPage->findChildren<QSpinBox *>().size(), 5);
+	QVERIFY(chatPage->findChild<QSpinBox *>(QStringLiteral("chatOverlayBackgroundOpacity")));
+	QVERIFY(chatPage->findChild<QSpinBox *>(QStringLiteral("chatOverlayTextOpacity")));
+	// spacing редактирует промежуток, applyWindow сохраняет его вместе с остальными параметрами.
+	auto *spacing = chatPage->findChild<QSpinBox *>(QStringLiteral("chatOverlayMessageSpacing"));
+	auto *applyWindow = chatPage->findChild<QPushButton *>(QStringLiteral("chatApplyWindowButton"));
+	QVERIFY(spacing && applyWindow);
+	QVERIFY(spacing->isEnabled());
+	QCOMPARE(spacing->minimum(), 0);
+	QCOMPARE(spacing->maximum(), gost::ChatPreferencesStore::MaxMessageSpacing);
+	QCOMPARE(spacing->value(), gost::ChatPreferences::DefaultMessageSpacing);
+	spacing->setValue(20);
+	applyWindow->click();
+	// savedProfile адресует проверенную запись OBS, savedWindow читает применённый интервал с диска.
+	const QString savedProfile = gost::SettingsStore(mediaPath).savedProfileUuids().value(0);
+	QVERIFY(!savedProfile.isEmpty());
+	const auto savedWindow = gost::ChatPreferencesStore(chatPath).preferences(savedProfile);
+	QCOMPARE(savedWindow.messageSpacing, 20);
+	QCOMPARE(placement->text(), QStringLiteral("Разблокировать оверлей"));
+	QCOMPARE(placement->isEnabled(), hasDocksMenu);
+	if (hasDocksMenu) {
+		placement->click();
+		QCOMPARE(placement->text(), QStringLiteral("Разблокировать оверлей"));
+		QCOMPARE(overlayStatus->text(), QStringLiteral("В этой среде Windows защищённый оверлей недоступен."));
+		QVERIFY(!action->isChecked());
+	}
+	// url задаёт непригодный черновик. connect и linkStatus проверяют отказ без потери действующей цели,
+	// stop проверяет команду к сохранённой ссылке после отказа.
+	auto *url = window->findChild<QLineEdit *>(QStringLiteral("chatOverlayUrl"));
+	auto *connect = window->findChild<QPushButton *>(QStringLiteral("chatConnectButton"));
+	auto *linkStatus = window->findChild<QLabel *>(QStringLiteral("chatLinkStatus"));
+	auto *stop = window->findChild<QPushButton *>(QStringLiteral("chatStopTestButton"));
+	QVERIFY(url && connect && linkStatus && stop);
+	QVERIFY(linkStatus->text().isEmpty());
+	url->setText(QStringLiteral("http://invalid.example.invalid/overlay?stream_id=wrong"));
+	connect->click();
+	QVERIFY(!linkStatus->text().isEmpty());
+	QVERIFY(stop->isEnabled());
+	stop->click();
+	QTRY_COMPARE_WITH_TIMEOUT(chat.requests.size(), 3, 3000);
+	QCOMPARE(chat.requests.at(2).method, QByteArray("POST"));
+	QCOMPARE(chat.requests.at(2).target, QByteArray("/api/v1/chat/streams/chat-stream/test/stop"));
+	QVERIFY(window->close());
+	dispatchQueuedEvents();
+	QVERIFY(!window->isVisible());
+	if (action) {
+		action->trigger();
+		QVERIFY(!window->isVisible());
+		QVERIFY(!action->isChecked());
+	}
+	QVERIFY(chatEvents.front().socket);
+	chatEvents.front().socket->write(chat_fixture::frame("resync_required", "chat-resync"));
+	QTRY_COMPARE_WITH_TIMEOUT(chat.requests.size(), 4, 3000);
+	QCOMPARE(chat.requests.at(3).target, QByteArray("/api/v1/chat/streams/chat-stream/snapshot"));
+	QVERIFY(mediaEvents.front().socket);
+	mediaEvents.front().socket->write(
+		fixture::frame(fixture::event(QStringLiteral("state"), QStringLiteral("media-after-chat-error"))));
+	QTRY_COMPARE_WITH_TIMEOUT(state->runtime().cursor, QStringLiteral("media-after-chat-error"), 2000);
+	QCOMPARE(mediaEvents.size(), 1);
+	QCOMPARE(chatEvents.size(), 1);
+	QCOMPARE(frontend.stopRequests, 0);
+	QCOMPARE(frontend.dockAdds, 1);
+	QVERIFY(frontend.streaming);
+	frontend.emitEvent(gost::FrontendEvent::Exit);
+	QVERIFY(!window && !state && !action);
+	QVERIFY(frontend.chatOverlayAction.isNull());
+	QCOMPARE(frontend.callsAfterExit, 0);
+}
+
+// Сравнивает фон, буквы и рамку в одном ARGB-буфере с заведомо разными цветами темы.
+void PluginLifecycleTest::chatOverlayRendersIndependentOpacity()
+{
+	// palette задаёт различимые цвета фона, текста и заголовка независимо от настроек машины.
+	QPalette palette;
+	palette.setColor(QPalette::Window, QColor(32, 64, 96));
+	palette.setColor(QPalette::WindowText, Qt::white);
+	palette.setColor(QPalette::Button, QColor(48, 52, 60));
+	// frame принимает кадр в том же формате, который плагин передаёт Windows.
+	QImage frame(480, 320, QImage::Format_ARGB32_Premultiplied);
+	// messages содержат широкие символы, у которых часть пикселей покрывается полностью.
+	const QList<gost::ChatOverlayLine> messages{
+		{QStringLiteral("twitch"), QStringLiteral("Автор"), QStringLiteral("MMMMMMMMMMMMMMMM")}};
+	// peakAlpha находит наибольшую альфу в заданной области. y и x перебирают её строки и столбцы.
+	const auto peakAlpha = [&frame](const QRect &area) {
+		// maximum накапливает наибольшую альфу фона или глифа в выбранной области.
+		int maximum = 0;
+		for (int y = area.top(); y <= area.bottom(); ++y) {
+			for (int x = area.left(); x <= area.right(); ++x)
+				maximum = std::max(maximum, qAlpha(frame.pixel(x, y)));
+		}
+		return maximum;
+	};
+
+	QVERIFY(gost::paintChatOverlayFrame(frame, 1, messages, palette, 50, 100, 0));
+	QCOMPARE(frame.pixelColor(200, 150).rgba(), qRgba(32, 64, 96, 128));
+	QCOMPARE(qAlpha(frame.pixel(0, 0)), 0);
+	QCOMPARE(peakAlpha(frame.rect()), 255);
+	QCOMPARE(peakAlpha(QRect(0, 0, 8, 320)), 128);
+	QCOMPARE(peakAlpha(QRect(0, 312, 480, 8)), 128);
+
+	QVERIFY(gost::paintChatOverlayFrame(frame, 1, messages, palette, 50, 50, 0));
+	QCOMPARE(qAlpha(frame.pixel(200, 150)), 128);
+	QVERIFY(peakAlpha(frame.rect()) > 128);
+	QVERIFY(peakAlpha(frame.rect()) < 255);
+
+	QVERIFY(gost::paintChatOverlayFrame(frame, 1, {}, palette, 50, 100, 0));
+	QCOMPARE(peakAlpha(frame.rect()), 0);
+	QVERIFY(gost::paintChatOverlayFrame(frame, 1, {}, palette, 50, 100, 0, QStringLiteral("Перетащите окно")));
+	QCOMPARE(frame.pixelColor(350, 12).rgba(), palette.color(QPalette::Button).rgba());
+	QCOMPARE(qAlpha(frame.pixel(200, 150)), 128);
+}
+
+// Цвет берётся из заливки значка, которую можно отличить от текста и подложки в ARGB-кадре.
+void PluginLifecycleTest::chatOverlayDrawsProviderIcons_data()
+{
+	QTest::addColumn<QString>("provider");
+	QTest::addColumn<QRgb>("brandColor");
+	QTest::newRow("youtube") << QStringLiteral("youtube") << qRgb(255, 0, 51);
+	QTest::newRow("twitch") << QStringLiteral("twitch") << qRgb(145, 70, 255);
+	QTest::newRow("vk-video-live") << QStringLiteral("vk_video_live") << qRgb(0, 119, 255);
+}
+
+// Ищет фирменную заливку в колонке значка и повторно измеряет её после снижения непрозрачности.
+void PluginLifecycleTest::chatOverlayDrawsProviderIcons()
+{
+	// provider выбирает локальный ресурс, brandColor задаёт ожидаемый полностью покрытый пиксель.
+	QFETCH(QString, provider);
+	QFETCH(QRgb, brandColor);
+	// palette исключает появление фирменного цвета от подложки или текста.
+	QPalette palette;
+	palette.setColor(QPalette::Window, Qt::black);
+	palette.setColor(QPalette::WindowText, Qt::white);
+	// frame принимает пиксели окна, а messages содержит одно короткое сообщение без переноса.
+	QImage frame(480, 320, QImage::Format_ARGB32_Premultiplied);
+	const QList<gost::ChatOverlayLine> messages{{provider, QStringLiteral("Автор"), QStringLiteral("Привет")}};
+	QVERIFY(gost::paintChatOverlayFrame(frame, 1, messages, palette, 50, 100, 0));
+
+	// sample находит точку внутри непрозрачной заливки. x и y перебирают область слева от имени.
+	const auto sample = [&frame, brandColor] {
+		for (int y = 8; y < frame.height() - 8; ++y) {
+			for (int x = 8; x < 28; ++x) {
+				if (frame.pixel(x, y) == brandColor)
+					return QPoint(x, y);
+			}
+		}
+		return QPoint(-1, -1);
+	}();
+	QVERIFY(frame.rect().contains(sample));
+
+	QVERIFY(gost::paintChatOverlayFrame(frame, 1, messages, palette, 50, 50, 0));
+	// faded проверяет смешение полупрозрачного значка с фоном в той же точке.
+	const int faded = qAlpha(frame.pixel(sample));
+	QVERIFY(faded > 128);
+	QVERIFY(faded < 255);
+}
+
+// Все три варианта перевода строки должны дать одинаковое число строк.
+void PluginLifecycleTest::chatOverlayPreservesLineBreaksAndBoldAuthor_data()
+{
+	QTest::addColumn<QString>("lineBreak");
+	QTest::newRow("lf") << QStringLiteral("\n");
+	QTest::newRow("crlf") << QStringLiteral("\r\n");
+	QTest::newRow("cr") << QStringLiteral("\r");
+}
+
+// Дополнительное расстояние между строками тела подтверждает сохранение пустой строки.
+// При запуске на платформе Windows покрытие глифов также подтверждает жирное начертание имени.
+void PluginLifecycleTest::chatOverlayPreservesLineBreaksAndBoldAuthor()
+{
+	// lineBreak задаёт разделитель исходного текста. glyphs одинаковы в заголовке и в теле.
+	QFETCH(QString, lineBreak);
+	const QString glyphs = QStringLiteral("MMMMMM");
+	// palette делает видимую площадь букв измеримой на полностью непрозрачном чёрном фоне.
+	QPalette palette;
+	palette.setColor(QPalette::Window, Qt::black);
+	palette.setColor(QPalette::WindowText, Qt::white);
+	// frame достаточно широк для всех контрольных строк. messages позволяет сравнить глифы без пикселей значка.
+	QImage frame(480, 320, QImage::Format_ARGB32_Premultiplied);
+	const QList<gost::ChatOverlayLine> messages{{{}, glyphs, glyphs + lineBreak + lineBreak + glyphs}};
+	QVERIFY(gost::paintChatOverlayFrame(frame, 1, messages, palette, 100, 100, 0));
+
+	// TextBand хранит границы и число светлых пикселей одной видимой строки.
+	struct TextBand {
+		// top и bottom — номера первой и последней строки пикселей с буквами включительно.
+		int top;
+		int bottom;
+		// ink — количество пикселей, покрытых буквами больше чем наполовину.
+		int ink;
+	};
+	// bands удерживает найденные строки сверху вниз. y и x перебирают пиксели кадра.
+	QList<TextBand> bands;
+	for (int y = 0; y < frame.height(); ++y) {
+		// inkInRow считает светлые пиксели текущей горизонтали.
+		int inkInRow = 0;
+		for (int x = 0; x < frame.width(); ++x) {
+			if (qRed(frame.pixel(x, y)) > 128)
+				++inkInRow;
+		}
+		if (inkInRow == 0)
+			continue;
+		if (bands.isEmpty() || bands.back().bottom != y - 1) {
+			bands.append(TextBand{y, y, inkInRow});
+		} else {
+			bands.back().bottom = y;
+			bands.back().ink += inkInRow;
+		}
+	}
+
+	QCOMPARE(bands.size(), 3);
+	QCOMPARE(bands.at(1).ink, bands.at(2).ink);
+	QVERIFY(bands.at(2).top - bands.at(1).top > bands.at(1).top - bands.at(0).top);
+	// В тестовой среде offscreen используется подстановочный шрифт с одинаковым покрытием для обоих начертаний.
+	if (QGuiApplication::platformName() == QStringLiteral("windows"))
+		QVERIFY(bands.at(0).ink > bands.at(1).ink);
+}
+
+// Сравнивает положение двух сообщений до и после добавления интервала в 20 пикселей.
+void PluginLifecycleTest::chatOverlaySpacesMessages()
+{
+	// palette отличает буквы от подложки в ARGB-кадре.
+	QPalette palette;
+	palette.setColor(QPalette::Window, Qt::black);
+	palette.setColor(QPalette::WindowText, Qt::white);
+	// frame вмещает обе записи. messages содержит двух авторов и перенос внутри второго сообщения.
+	QImage frame(480, 320, QImage::Format_ARGB32_Premultiplied);
+	const QList<gost::ChatOverlayLine> messages{{{}, QStringLiteral("MMMM"), QStringLiteral("MMMM")},
+						    {{}, QStringLiteral("WWWW"), QStringLiteral("MMMM\nMMMM")}};
+	// verticalInkBounds измеряет верхнюю и нижнюю строки пикселей с буквами. x и y — координаты кадра.
+	const auto verticalInkBounds = [&frame] {
+		// top и bottom обновляются при обнаружении текста от верхней границы к нижней.
+		int top = frame.height();
+		int bottom = -1;
+		for (int y = 0; y < frame.height(); ++y) {
+			for (int x = 0; x < frame.width(); ++x) {
+				if (qRed(frame.pixel(x, y)) > 128) {
+					top = std::min(top, y);
+					bottom = y;
+					break;
+				}
+			}
+		}
+		return QPoint(top, bottom);
+	};
+	QVERIFY(gost::paintChatOverlayFrame(frame, 1, messages, palette, 100, 100, 0));
+	// compact запоминает границы при нулевом промежутке, spaced получает их после изменения.
+	const QPoint compact = verticalInkBounds();
+	QVERIFY(compact.x() < compact.y());
+	QVERIFY(gost::paintChatOverlayFrame(frame, 1, messages, palette, 100, 100, 20));
+	const QPoint spaced = verticalInkBounds();
+	QCOMPARE(spaced.x(), compact.x() - 20);
+	QCOMPARE(spaced.y(), compact.y());
 }
 
 QTEST_MAIN(PluginLifecycleTest)

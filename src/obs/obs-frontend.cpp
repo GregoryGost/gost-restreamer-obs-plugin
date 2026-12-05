@@ -4,6 +4,9 @@
 
 #include <QAction>
 #include <QByteArray>
+#include <QMainWindow>
+#include <QMenu>
+#include <QMenuBar>
 #include <QWidget>
 
 #include <limits>
@@ -84,6 +87,38 @@ QAction *OBSFrontend::addToolsMenuAction(const QString &title)
 	// utf8 сохраняет строку названия до завершения синхронного копирования в QAction OBS.
 	const auto utf8 = title.toUtf8();
 	return static_cast<QAction *>(obs_frontend_add_tools_menu_qaction(utf8.constData()));
+}
+
+// Ищет штатное menuDocks среди прямых дочерних меню строки главного окна OBS.
+// При изменении структуры интерфейса пропускает регистрацию и сообщает вызывающей стороне об отказе.
+QAction *OBSFrontend::addDocksMenuAction(const QString &title)
+{
+	// window заимствовано у OBS. Тип QMainWindow даёт доступ к его штатной строке меню.
+	auto *window = qobject_cast<QMainWindow *>(mainWindow());
+	// menuBar указывает на существующую строку меню. menuWidget() не создаёт её при отсутствии.
+	auto *menuBar = window ? qobject_cast<QMenuBar *>(window->menuWidget()) : nullptr;
+	if (!menuBar) {
+		return nullptr;
+	}
+
+	// menu указывает на верхний QMenu с именем из OBSBasic.ui.
+	auto *menu = menuBar->findChild<QMenu *>(QStringLiteral("menuDocks"), Qt::FindDirectChildrenOnly);
+	if (!menu || !menuBar->actions().contains(menu->menuAction())) {
+		return nullptr;
+	}
+
+	// objectName позволяет однозначно отличить переключатель плагина от действий штатных док-панелей.
+	const QString objectName = QStringLiteral("gostRestreamerChatOverlay");
+	if (menu->findChild<QAction *>(objectName, Qt::FindDirectChildrenOnly)) {
+		return nullptr;
+	}
+
+	// action принадлежит меню OBS. Runtime синхронизирует отметку с состоянием нативного окна.
+	auto *action = menu->addAction(title);
+	action->setObjectName(objectName);
+	action->setMenuRole(QAction::NoRole);
+	action->setCheckable(true);
+	return action;
 }
 
 bool OBSFrontend::addDock(const char *id, const QString &title, QWidget *widget)

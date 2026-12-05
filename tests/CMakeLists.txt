@@ -65,8 +65,10 @@ gost_add_offline_test(fallback-api contract/fallback-api-test.cpp)
 gost_add_offline_test(fallback integration/fallback-controller-test.cpp)
 gost_add_offline_test(fallback-ui unit/fallback-ui-test.cpp)
 gost_add_offline_test(diagnostics unit/diagnostics-page-test.cpp)
+gost_add_offline_test(chat-api contract/chat-api-test.cpp)
+gost_add_offline_test(chat-feed integration/chat-feed-test.cpp)
 
-foreach(name IN ITEMS lifecycle backend-readonly dto sse state settings network connection stats-baseline obs-stop operations configuration-api configuration configuration-ui settings-preferences fallback-api fallback fallback-ui diagnostics)
+foreach(name IN ITEMS lifecycle backend-readonly dto sse state settings network connection stats-baseline obs-stop operations configuration-api configuration configuration-ui settings-preferences fallback-api fallback fallback-ui diagnostics chat-api chat-feed)
   # Определения компилятора закрепляют пути фикстур/локализаций и явных временных файлов.
   # ENVIRONMENT задаётся целиком для каждого теста, включая lifecycle: TEMP/TMP не наследуют AppData.
   target_compile_definitions(
@@ -94,6 +96,6 @@ set_tests_properties(
   gost-restreamer.obs-stop gost-restreamer.operations
   gost-restreamer.configuration-api gost-restreamer.configuration gost-restreamer.configuration-ui
   gost-restreamer.settings-preferences gost-restreamer.fallback-api gost-restreamer.fallback gost-restreamer.fallback-ui
-  gost-restreamer.diagnostics
+  gost-restreamer.diagnostics gost-restreamer.chat-api gost-restreamer.chat-feed
   PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${GOST_QT_TEST_ROOT}/bin"
 )

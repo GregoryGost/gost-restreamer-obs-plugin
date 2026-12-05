@@ -2,19 +2,26 @@
 #include "api/json-decoder.hpp"
 #include <utility>
 namespace gost::api {
-SSEParser::SSEParser(Limits limits) : limits_(limits) {}
+SSEParser::SSEParser(Limits limits, ByteCount count) : limits_(limits), count_(count) {}
 bool SSEParser::fail(ErrorKind kind)
 {
 	error_ = makeError(kind);
 	return false;
 }
+bool SSEParser::countByte()
+{
+	if (++frameBytes_ > limits_.frameBytes || frameBytes_ + queuedBytes_ > limits_.pendingBytes)
+		return fail(ErrorKind::Limit);
+	return true;
+}
 bool SSEParser::feed(const QByteArray &bytes)
 {
 	if (error_)
 		return false;
+	// c содержит очередной байт входной порции независимо от границ сетевых чтений.
 	for (const char c : bytes) {
 		if (initial_) {
-			// Начальная метка UTF-8 может быть разделена между несколькими чтениями.
+			// marker позволяет узнать начальную UTF-8 BOM, даже разделённую между чтениями.
 			bom_.append(c);
 			const QByteArray marker("\xEF\xBB\xBF", 3);
 			if (marker.startsWith(bom_)) {
@@ -25,23 +32,28 @@ bool SSEParser::feed(const QByteArray &bytes)
 				continue;
 			}
 			initial_ = false;
+			// prefix возвращает накопленные байты в обычное чтение, когда они оказались не BOM.
 			const auto prefix = std::exchange(bom_, QByteArray{});
 			if (!feed(prefix))
 				return false;
 			continue;
 		}
 		if (afterCR_) {
-			// LF после уже обработанного CR не создаёт дополнительную пустую строку.
 			afterCR_ = false;
+			if (count_ == ByteCount::Physical) {
+				// В Chat LF учитывается до завершения строки, поэтому разделитель не уходит в следующий кадр.
+				if ((c == '\n' && !countByte()) || !line())
+					return false;
+			}
 			if (c == '\n')
 				continue;
 		}
-		if (++frameBytes_ > limits_.frameBytes || frameBytes_ + queuedBytes_ > limits_.pendingBytes)
-			return fail(ErrorKind::Limit);
+		if (!countByte())
+			return false;
 		if (c == '\r' || c == '\n') {
-			if (!line())
-				return false;
 			afterCR_ = c == '\r';
+			if ((!afterCR_ || count_ == ByteCount::Normalized) && !line())
+				return false;
 		} else
 			line_.append(c);
 	}
@@ -102,6 +114,7 @@ SSEFrame SSEParser::takeFrame()
 {
 	if (frames_.isEmpty())
 		return {};
+	// frame содержит первый готовый кадр и занятую им долю байтов очереди.
 	auto frame = frames_.dequeue();
 	queuedBytes_ -= frame.bytes;
 	return frame;
@@ -124,11 +137,16 @@ int SSEParser::pendingFrames() const noexcept
 }
 void SSEParser::reset()
 {
-	*this = SSEParser(limits_);
+	*this = SSEParser(limits_, count_);
 }
 bool SSEParser::finish()
 {
-	// EOF не завершает кадр: событие выдаётся только после пустой строки.
+	// EOF завершает только уже полученный CR. Событие по-прежнему требует пустой строки.
+	if (afterCR_ && count_ == ByteCount::Physical) {
+		if (!error_)
+			line();
+		afterCR_ = false;
+	}
 	bom_.clear();
 	line_.clear();
 	data_.clear();

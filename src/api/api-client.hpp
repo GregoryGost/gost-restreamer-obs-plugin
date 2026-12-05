@@ -42,6 +42,8 @@ struct HttpDiagnostic {
 	// Число ожидающих запросов в момент завершения.
 	qsizetype queuedRequests = 0;
 };
+/** Обозначает явное одноразовое действие общей ленты выбранного Chat Stream. */
+enum class ChatMutation { StartTest, StopTest, Clear };
 // Обработчик диагностики выполняется в потоке клиента и не должен уничтожать клиент.
 using DiagnosticCallback = std::function<void(const HttpDiagnostic &)>;
 // Сообщает переданные байты текущего upload; totalBytes — захваченный размер, а не готовность Generation.
@@ -256,6 +258,11 @@ public:
 	// Обходит варианты Asset assetId с исходным query; callback получает явную полноту чтения.
 	void getAllVariants(QString assetId, QObject *receiver, Callback<Collection<Variant>> callback,
 			    ListQuery query = {});
+
+	/** Возвращает ограниченные сырые байты точного снимка чата для разбора вне потока сети. */
+	void getChatSnapshot(QString streamId, QObject *receiver, Callback<QByteArray> callback);
+	/** Отправляет единственный Chat POST, проверяя ответ каждого действия по его собственному контракту. */
+	void postChat(QString streamId, ChatMutation action, QObject *receiver, Callback<Empty> callback);
 
 private:
 	// Скрывает очередь, менеджер и поколение отмены от потребителей типизированного API.

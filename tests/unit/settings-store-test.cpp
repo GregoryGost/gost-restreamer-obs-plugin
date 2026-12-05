@@ -1,3 +1,4 @@
+#include "core/chat-preferences-store.hpp"
 #include "core/settings-store.hpp"
 #include "fixtures/workspace-temp.hpp"
 
@@ -83,6 +84,16 @@ private slots:
 	void writeFailureKeepsRamAndOriginalFile();
 	// Проверяет явный отказ записи при отсутствии разрешённого пути настроек.
 	void emptyPathHasNoImplicitFallback();
+	// Проверяет независимые хранилища, чтение медиа v1 и идентичность чата после штатного rename.
+	void chatPreferencesFollowProfileRenameAndPreserveLegacyMedia();
+	// Проверяет перенос прежнего общего процента в оба поля и отдельную запись каждого.
+	// Задаёт обе прежние версии файла настроек чата.
+	void chatPreferencesMigrateOverlayAppearance_data();
+	void chatPreferencesMigrateOverlayAppearance();
+	// Проверяет RAM после отказа подтверждения каталога и запись другого профиля без утечки.
+	void chatPreferencesKeepUnverifiedIdentityVolatile();
+	// Проверяет сохранение неизвестной версии файла чата при обновлении рабочих параметров.
+	void chatPreferencesDoNotOverwriteUnknownVersion();
 };
 
 void SettingsStoreTest::canonicalOrigins_data()
@@ -701,6 +712,186 @@ void SettingsStoreTest::emptyPathHasNoImplicitFallback()
 	QVERIFY(!settings.save());
 	QVERIFY(settings.unsaved());
 	QVERIFY(!settings.error().isEmpty());
+}
+
+void SettingsStoreTest::chatPreferencesFollowProfileRenameAndPreserveLegacyMedia()
+{
+	// temp изолирует файлы, mediaFile указывает на реестр, chatFile — на файл чата, legacy содержит исходный JSON v1.
+	WorkspaceTemp temp(QStringLiteral("chat-profile-settings"));
+	QVERIFY(temp.isValid());
+	const auto mediaFile = temp.filePath(QStringLiteral("settings.json"));
+	const auto chatFile = temp.filePath(QStringLiteral("chat-settings.json"));
+	const QByteArray legacy =
+		R"({"schema_version":1,"server_origin":"http://media.example.invalid","auto_connect":true,
+"reconnect":true,"profiles":[{"uuid":"644ee3d5-bc59-4345-8a9e-3b3fc5de1f59","name":"Old","locator":"profiles/old"}],
+"bindings":[{"origin":"http://media.example.invalid","profile_uuid":"644ee3d5-bc59-4345-8a9e-3b3fc5de1f59","stream_id":"media-stream"}]})";
+	QVERIFY(write(mediaFile, legacy));
+	// chatOptions содержит независимый origin, отрицательную координату монитора и два процента непрозрачности.
+	const ChatPreferences chatOptions{QStringLiteral("https://chat.example.invalid/chat/overlay?stream_id=chat"),
+					  QRect(-600, 96, 512, 280), 37, 91};
+	// uuid сохраняет проверенную идентичность, origin задаёт исходную медиапривязку.
+	const QString uuid = QStringLiteral("644ee3d5-bc59-4345-8a9e-3b3fc5de1f59");
+	const QString origin = QStringLiteral("http://media.example.invalid");
+	{
+		// media читает реестр v1, chat сохраняет только параметры оверлея рядом с ним.
+		SettingsStore media(mediaFile);
+		ChatPreferencesStore chat(chatFile);
+		QVERIFY(media.hasSavedProfile(uuid));
+		QCOMPARE(media.selectedStream(origin, uuid), QStringLiteral("media-stream"));
+		QVERIFY(chat.store(uuid, chatOptions, media.profiles().keys(), media.savedProfileUuids(),
+				   media.hasSavedProfile(uuid)));
+		QCOMPARE(contents(mediaFile), legacy);
+
+		// initial запоминает идентичность до rename, renamed следует за заменой каталога без ProfileChanging.
+		const auto initial = media.observeProfile(FrontendEvent::FinishedLoading,
+							  profile(QStringLiteral("Old"), QStringLiteral("profiles/old"),
+								  {QStringLiteral("Old")}));
+		QCOMPARE(initial.uuid, uuid);
+		const auto renamed = media.observeProfile(FrontendEvent::ProfileChanged,
+							  profile(QStringLiteral("New"), QStringLiteral("profiles/new"),
+								  {QStringLiteral("New")}));
+		QVERIFY(renamed.resolved && renamed.renamed);
+		QCOMPARE(renamed.uuid, uuid);
+		QVERIFY(media.hasSavedProfile(uuid));
+	}
+	// media и chat читают данные заново, result разрешает нормализованный новый каталог.
+	SettingsStore media(mediaFile);
+	ChatPreferencesStore chat(chatFile);
+	const auto result = media.observeProfile(FrontendEvent::FinishedLoading,
+						 profile(QStringLiteral("New"), QStringLiteral("profiles/./new"),
+							 {QStringLiteral("New")}));
+	QVERIFY(result.resolved);
+	QCOMPARE(result.uuid, uuid);
+	QCOMPARE(media.serverOrigin(), origin);
+	QCOMPARE(media.selectedStream(origin, uuid), QStringLiteral("media-stream"));
+	// restored содержит проверенные параметры нового экземпляра, doc — итоговую форму основного JSON.
+	const auto restored = chat.preferences(result.uuid);
+	QCOMPARE(restored.url, chatOptions.url);
+	QCOMPARE(restored.geometry, chatOptions.geometry);
+	QCOMPARE(restored.backgroundOpacity, chatOptions.backgroundOpacity);
+	QCOMPARE(restored.textOpacity, chatOptions.textOpacity);
+	const auto doc = QJsonDocument::fromJson(contents(mediaFile)).object();
+	QCOMPARE(doc.value(QStringLiteral("schema_version")).toInt(), 3);
+	QVERIFY(!contents(mediaFile).contains("chat.example.invalid"));
+}
+
+// Различает общий процент непрозрачности в версии 1 и отдельные проценты в версии 2.
+void SettingsStoreTest::chatPreferencesMigrateOverlayAppearance_data()
+{
+	QTest::addColumn<bool>("separateOpacity");
+	QTest::newRow("version-1") << false;
+	QTest::newRow("version-2") << true;
+}
+
+// Проверяет начальный интервал старого профиля и сохранение нового значения в версии 3.
+void SettingsStoreTest::chatPreferencesMigrateOverlayAppearance()
+{
+	// separateOpacity выбирает формат записи для обоих вариантов миграции.
+	QFETCH(bool, separateOpacity);
+	// temp изолирует файл, path используется для повторного чтения после применения настроек.
+	WorkspaceTemp temp(QStringLiteral("chat-opacity-legacy"));
+	QVERIFY(temp.isValid());
+	const auto path = temp.filePath(QStringLiteral("chat-settings.json"));
+	// uuid адресует сохранённый профиль. legacy хранит его в проверяемом прежнем формате.
+	const QString uuid = QStringLiteral("644ee3d5-bc59-4345-8a9e-3b3fc5de1f59");
+	QByteArray legacy =
+		R"({"schema_version":1,"profiles":{"644ee3d5-bc59-4345-8a9e-3b3fc5de1f59":{"url":"https://chat.example.invalid/chat/overlay?stream_id=chat","x":104,"y":77,"width":480,"height":320,"opacity":37}}})";
+	if (separateOpacity) {
+		legacy.replace(R"("schema_version":1)", R"("schema_version":2)");
+		legacy.replace(R"("opacity":37)", R"("background_opacity":37,"text_opacity":91)");
+	}
+	QVERIFY(write(path, legacy));
+	// chat читает прежний документ, options получает перенесённые параметры для изменения только процентов.
+	ChatPreferencesStore chat(path);
+	auto options = chat.preferences(uuid);
+	QCOMPARE(options.backgroundOpacity, 37);
+	QCOMPARE(options.textOpacity, separateOpacity ? 91 : 37);
+	QCOMPARE(options.messageSpacing, ChatPreferences::DefaultMessageSpacing);
+	QCOMPARE(options.geometry, QRect(104, 77, 480, 320));
+	QCOMPARE(contents(path), legacy);
+	options.backgroundOpacity = 50;
+	options.textOpacity = 100;
+	options.messageSpacing = 19;
+	QVERIFY(chat.store(uuid, options, {uuid}, {uuid}, true));
+
+	// doc подтверждает новую версию. reopened и restored проверяют реальные данные после повторного чтения.
+	const auto doc = QJsonDocument::fromJson(contents(path)).object();
+	ChatPreferencesStore reopened(path);
+	const auto restored = reopened.preferences(uuid);
+	QCOMPARE(doc.value(QStringLiteral("schema_version")).toInt(), 3);
+	QCOMPARE(restored.url, options.url);
+	QCOMPARE(restored.geometry, options.geometry);
+	QCOMPARE(restored.backgroundOpacity, 50);
+	QCOMPARE(restored.textOpacity, 100);
+	QCOMPARE(restored.messageSpacing, 19);
+}
+
+void SettingsStoreTest::chatPreferencesKeepUnverifiedIdentityVolatile()
+{
+	// temp содержит единственный изолированный чат-файл; path повторно открывается для проверки commit.
+	WorkspaceTemp temp(QStringLiteral("chat-profile-confirmation"));
+	QVERIFY(temp.isValid());
+	const auto path = temp.filePath(QStringLiteral("chat-settings.json"));
+	// first и second — UUID каталога с неподтверждённым rename и другого, полностью сохранённого профиля.
+	const QString first = QStringLiteral("644ee3d5-bc59-4345-8a9e-3b3fc5de1f59");
+	const QString second = QStringLiteral("644ee3d5-bc59-4345-8a9e-3b3fc5de1f60");
+	// registry по-прежнему содержит прежние UUID, даже если новое значение каталога first записать не удалось.
+	const QStringList registry{first, second};
+	// original — значение на диске для старого каталога, changed сохраняется только в памяти.
+	// other содержит настройки независимого профиля, запись которого не подтверждает rename first.
+	const ChatPreferences original{QStringLiteral("http://chat.example.invalid/chat/overlay?stream_id=original"),
+				       QRect(12, 24, 480, 320), 30, 55};
+	auto changed = original;
+	changed.url = QStringLiteral("http://chat.example.invalid/chat/overlay?stream_id=volatile");
+	auto other = original;
+	other.backgroundOpacity = 88;
+	// chat сначала записывает исходное значение, затем видит неподтверждённое переименование.
+	ChatPreferencesStore chat(path);
+	QVERIFY(chat.store(first, original, registry, registry, true));
+	// persisted фиксирует фактические байты до отказа сохранить идентичность.
+	const auto persisted = contents(path);
+	QVERIFY(!chat.store(first, changed, registry, registry, false));
+	QCOMPARE(QByteArray(chat.statusKey(first)), QByteArray("Chat.Settings.UnsavedProfile"));
+	QCOMPARE(chat.preferences(first).url, changed.url);
+	QCOMPARE(contents(path), persisted);
+	// newUuid ещё не сохранён основным реестром, но профиль остаётся разрешимым в текущем сеансе.
+	const QString newUuid = QStringLiteral("644ee3d5-bc59-4345-8a9e-3b3fc5de1f61");
+	// working включает все три доступных профиля. На диске остаётся реестр без newUuid.
+	const QStringList working{first, second, newUuid};
+	QVERIFY(!chat.store(newUuid, changed, working, registry, false));
+	QVERIFY(chat.store(second, other, working, registry, true));
+	// reopened должен видеть прежнюю запись first и только новое значение другого профиля.
+	ChatPreferencesStore reopened(path);
+	QCOMPARE(reopened.preferences(first).url, original.url);
+	QCOMPARE(reopened.preferences(second).backgroundOpacity, 88);
+	QCOMPARE(reopened.preferences(second).textOpacity, 55);
+	QCOMPARE(chat.preferences(first).url, changed.url);
+	QCOMPARE(chat.preferences(newUuid).url, changed.url);
+	QCOMPARE(QByteArray(chat.statusKey(newUuid)), QByteArray("Chat.Settings.UnsavedProfile"));
+	QCOMPARE(QByteArray(chat.statusKey(first)), QByteArray("Chat.Settings.UnsavedProfile"));
+	QCOMPARE(QByteArray(chat.statusKey(second)), QByteArray());
+	QVERIFY(reopened.preferences(newUuid).url.isEmpty());
+}
+
+void SettingsStoreTest::chatPreferencesDoNotOverwriteUnknownVersion()
+{
+	// temp и path изолируют исходный документ незнакомой версии.
+	WorkspaceTemp temp(QStringLiteral("chat-settings-unknown"));
+	QVERIFY(temp.isValid());
+	const auto path = temp.filePath(QStringLiteral("chat-settings.json"));
+	// unknown содержит данные, которые должен сохранить старый плагин для чтения новой версией.
+	const QByteArray unknown = R"({"schema_version":70,"profiles":{},"foreign_field":"preserve"})";
+	QVERIFY(write(path, unknown));
+	// uuid принадлежит сохранённому профилю; chat после отказа чтения принимает параметры только в RAM.
+	const QString uuid = QStringLiteral("644ee3d5-bc59-4345-8a9e-3b3fc5de1f59");
+	ChatPreferencesStore chat(path);
+	QCOMPARE(QByteArray(chat.statusKey(uuid)), QByteArray("Chat.Settings.InvalidFormat"));
+	// options содержит корректные параметры, поэтому отказ записи определяется версией файла.
+	const ChatPreferences options{QStringLiteral("http://chat.example.invalid/chat/overlay?stream_id=local"),
+				      QRect(14, 28, 320, 240), 63, 76};
+	QVERIFY(!chat.store(uuid, options, {uuid}, {uuid}, true));
+	QCOMPARE(chat.preferences(uuid).url, options.url);
+	QCOMPARE(contents(path), unknown);
 }
 
 QTEST_GUILESS_MAIN(SettingsStoreTest)

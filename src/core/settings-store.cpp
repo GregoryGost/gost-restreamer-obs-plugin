@@ -12,6 +12,7 @@
 #include <QUuid>
 #include <QUrl>
 
+#include <algorithm>
 #include <utility>
 
 namespace gost {
@@ -79,8 +80,10 @@ bool SettingsStore::load()
 	}
 	// file читает только явно переданный путь настроек.
 	QFile file(filePath_);
-	if (!file.exists())
+	if (!file.exists()) {
+		savedProfiles_.clear();
 		return true;
+	}
 	// reject сохраняет исходный файл и сообщает key как локализуемую причину отказа.
 	auto reject = [this](QString key = QStringLiteral("Settings.UnsupportedFormat")) {
 		// Повреждённый или неизвестный формат блокирует последующие записи, сохраняя исходный файл владельца.
@@ -206,6 +209,7 @@ bool SettingsStore::load()
 	httpTimeoutSeconds_ = timeoutSeconds;
 	detailedLogging_ = detailed;
 	profiles_ = std::move(profiles);
+	savedProfiles_ = profiles_;
 	bindings_ = std::move(bindings);
 	currentUuid_.clear();
 	changing_ = false;
@@ -271,6 +275,7 @@ bool SettingsStore::save()
 		emit changed();
 		return false;
 	}
+	savedProfiles_ = profiles_;
 	unsaved_ = false;
 	error_.clear();
 	errorKey_.clear();
@@ -326,6 +331,31 @@ const QString &SettingsStore::profileUuid() const noexcept
 const QMap<QString, ProfileRecord> &SettingsStore::profiles() const noexcept
 {
 	return profiles_;
+}
+
+// Сопоставляет рабочую запись с предыдущим успешным QSaveFile commit или загрузкой.
+// После неудачного сохранения переименования прежний каталог не подтверждает новый профиль.
+bool SettingsStore::hasSavedProfile(const QString &uuid) const
+{
+	// current и saved обозначают записи одного UUID в памяти и в подтверждённом файле.
+	const auto current = profiles_.constFind(uuid);
+	const auto saved = savedProfiles_.constFind(uuid);
+	if (!writeAllowed_ || current == profiles_.cend() || saved == savedProfiles_.cend())
+		return false;
+	// locator применяется при разрешении профиля на следующем запуске OBS.
+	const auto locator = QDir::cleanPath(current->locator);
+	if (QDir::cleanPath(saved->locator) != locator)
+		return false;
+	// Записи старых форматов могли указывать на один каталог разными строками.
+	return std::count_if(savedProfiles_.cbegin(), savedProfiles_.cend(), [&locator](const ProfileRecord &record) {
+		       return QDir::cleanPath(record.locator) == locator;
+	       }) == 1;
+}
+
+// Возвращает список ключей реестра, для которого завершились чтение или запись.
+QStringList SettingsStore::savedProfileUuids() const
+{
+	return savedProfiles_.keys();
 }
 
 QString SettingsStore::selectedStream(const QString &origin, const QString &uuid) const

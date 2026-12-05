@@ -7,6 +7,7 @@
 #include "ui/configuration-editor.hpp"
 #include "ui/fallback-editor.hpp"
 #include "ui/diagnostics-page.hpp"
+#include "ui/chat-page.hpp"
 #include "ui/status-label.hpp"
 
 #include <QApplication>
@@ -125,7 +126,8 @@ QWidget *makePage(const QString &title, const QString &message, QWidget *parent)
 // Соединения Qt привязаны к этому окну и прекращаются при его удалении; закрытие только скрывает окно.
 ManagementWindow::ManagementWindow(StateStore &stateStore, TextLookup text, QWidget *parent,
 				   ConnectionController *connection, RestreamController *,
-				   ConfigurationController *configuration, FallbackController *fallback)
+				   ConfigurationController *configuration, FallbackController *fallback,
+				   ChatController *chat)
 	: QWidget(parent, Qt::Window),
 	  stateStore_(stateStore),
 	  text_(std::move(text)),
@@ -236,6 +238,10 @@ ManagementWindow::ManagementWindow(StateStore &stateStore, TextLookup text, QWid
 	diagnosticsScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	diagnosticsScroll->setWidget(diagnostics);
 	addPage("Page.Diagnostics", diagnosticsScroll, "sources/window.svg", QStyle::SP_FileDialogDetailedView);
+	// chatPage управляет отдельным подключением и параметрами окна в той же навигации.
+	auto *chatPage = chat ? createChatPage(*chat, text_, pages)
+			      : makePage(text_("Page.Chats"), text_("Chat.Unavailable"), pages);
+	addPage("Page.Chats", chatPage, "", QStyle::SP_MessageBoxInformation);
 	// settingsPage содержит черновик адреса API и явные действия сохранения/отмены.
 	auto *settingsPage = new QWidget(pages);
 	// settingsLayout размещает форму адреса, кнопки и локальные сообщения о её сохранении.
