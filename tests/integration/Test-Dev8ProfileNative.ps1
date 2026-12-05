@@ -9,7 +9,7 @@ ObsRoot уже подготовлен базовым Test-PortableObs.ps1 и с�
 все изменения профиля отвергаются синтетической Problem, запросы остаются в RAM.
 Результат считается успешным только по JSON помощника, журналу и штатному завершению OBS.
 .PARAMETER ObsRoot
-Подготовленная внутри workspace portable OBS 33.0.1 с собственным config и актуальным плагином.
+Подготовленная внутри workspace portable OBS 33.0.3 с собственным config и актуальным плагином.
 .PARAMETER ExpectedBinary
 Файл выбранной сборки внутри workspace; ExpectedBinarySha256 фиксирует его ожидаемый SHA256.
 .PARAMETER SnapshotId
@@ -88,7 +88,7 @@ public static class ProfileFixtureWindows {
     }
     // Возвращает единственный видимый главный HWND OBS указанного processId либо ноль.
     public static IntPtr MainWindow(int processId) {
-        // matches хранит только окна OBS 33.0.1; callback проверяет принадлежность до чтения заголовка.
+        // matches хранит только окна OBS 33.0.3; callback проверяет принадлежность до чтения заголовка.
         var matches = new List<IntPtr>();
         EnumWindows((window, parameter) => {
             // owner получает PID окна, title — его ограниченный заголовок.
@@ -97,7 +97,7 @@ public static class ProfileFixtureWindows {
             if (owner == processId && IsWindowVisible(window)) {
                 var title = new StringBuilder(1024);
                 GetWindowTextW(window, title, title.Capacity);
-                if (title.ToString().StartsWith("OBS 33.0.1 - ", StringComparison.Ordinal)) matches.Add(window);
+                if (title.ToString().StartsWith("OBS 33.0.3 - ", StringComparison.Ordinal)) matches.Add(window);
             }
             return true;
         }, IntPtr.Zero);
@@ -234,7 +234,7 @@ $inputHashes = @{}
 # inputPath последовательно фиксирует каждый выбранный вход, не меняя его.
 foreach ($inputPath in @($binary, $sourceBinary, $helper, $PSCommandPath)) { $inputHashes[$inputPath] = (Get-FileHash -LiteralPath $inputPath).Hash }
 if ($inputHashes[$binary] -ne $ExpectedBinarySha256 -or $inputHashes[$sourceBinary] -ne $ExpectedBinarySha256) { throw 'Выбранная DLL не совпала с ожидаемым SHA256.' }
-if ([Diagnostics.FileVersionInfo]::GetVersionInfo($executable).ProductVersion -notmatch '^33\.0\.1(?:\D|$)') { throw 'Требуется OBS 33.0.1.' }
+if ([Diagnostics.FileVersionInfo]::GetVersionInfo($executable).ProductVersion -notmatch '^33\.0\.3(?:\D|$)') { throw 'Требуется OBS 33.0.3.' }
 if (Get-ChildItem -LiteralPath $root -Recurse -Force | Where-Object { ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 }) { throw 'Portable-копия не должна содержать ссылки.' }
 if (Get-Process -Name obs64 -ErrorAction SilentlyContinue | Where-Object { $_.Path -ceq $executable }) { throw 'Эта тестовая копия OBS уже запущена.' }
 # config/profileIni/userIni ограничивают подготовку собственной конфигурацией после базового runner.

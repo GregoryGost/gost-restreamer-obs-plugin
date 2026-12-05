@@ -6,7 +6,10 @@
 #include <QStringList>
 #include <QMetaType>
 
+#include <functional>
+
 class QAction;
+class QObject;
 class QWidget;
 
 namespace gost {
@@ -78,6 +81,14 @@ public:
 	virtual void addEventCallback(EventCallback callback, void *cookie) = 0;
 	// Снимает ранее зарегистрированную пару callback/cookie до уничтожения получателя.
 	virtual void removeEventCallback(EventCallback callback, void *cookie) = 0;
+	// Регистрирует имя в настройках OBS и ставит action в очередь receiver при нажатии.
+	// receiver должен пережить снятие регистрации. Имя остаётся одинаковым для всех локалей.
+	virtual bool addHotkey(const char *name, const QString &description, QObject *receiver,
+			       std::function<void()> action) = 0;
+	// Загружает назначения зарегистрированных действий из активного профиля OBS.
+	virtual void loadHotkeyBindings() = 0;
+	// Снимает все регистрации адаптера до уничтожения получателей. Повторный вызов безопасен.
+	virtual void removeHotkeys() noexcept = 0;
 	// Эти три значения читаются в одном GUI callback и складываются в ProfileDescriptor.
 	// Чтения в разные моменты могут захватить разные переходы и ошибочно связать новый профиль со старым UUID.
 	virtual QString currentProfile() const = 0;

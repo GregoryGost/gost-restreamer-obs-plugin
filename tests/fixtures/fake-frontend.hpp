@@ -8,6 +8,8 @@
 #include <QMenuBar>
 #include <QAction>
 #include <QPointer>
+#include <QHash>
+#include <QMetaObject>
 #include <QStringList>
 #include <functional>
 
@@ -121,6 +123,41 @@ public:
 		activeCallback = nullptr;
 		activeCookie = nullptr;
 		cleanupOrder.append(QStringLiteral("callback"));
+	}
+
+	// Сохраняет подпись, получателя и действие для проверки маршрута через подмену OBS.
+	bool addHotkey(const char *name, const QString &description, QObject *receiver,
+		       std::function<void()> action) override
+	{
+		recordCall();
+		if (++hotkeyAdds == rejectHotkeyAt)
+			return false;
+		hotkeys.insert(QString::fromUtf8(name), Hotkey{description, receiver, std::move(action)});
+		return true;
+	}
+
+	// Отмечает загрузку назначений текущего профиля. Чтение самих комбинаций выполняет нативный адаптер.
+	void loadHotkeyBindings() override
+	{
+		recordCall();
+		++hotkeyBindingLoads;
+	}
+
+	// Снимает все действия и фиксирует очистку до завершения OBS.
+	void removeHotkeys() noexcept override
+	{
+		recordCall();
+		++hotkeyRemovals;
+		hotkeys.clear();
+	}
+
+	// Передаёт только нажатие зарегистрированной клавиши в очередь её получателя Qt.
+	bool fireHotkey(const QString &name, bool pressed)
+	{
+		// hotkey заимствован из регистрации до копирования обработчика в очередь.
+		const auto hotkey = hotkeys.constFind(name);
+		return pressed && hotkey != hotkeys.cend() && hotkey->receiver &&
+		       QMetaObject::invokeMethod(hotkey->receiver.data(), hotkey->action, Qt::QueuedConnection);
 	}
 
 	// Возвращает заданное имя профиля или внедряет отказ чтения.
@@ -299,6 +336,25 @@ public:
 	mutable int streamingReads = 0;
 	// Количество недопустимых вызовов после завершения Frontend.
 	mutable int callsAfterExit = 0;
+	// Запись описывает действие, которое тест может вызвать через ту же очередь, что и OBS.
+	struct Hotkey {
+		// description содержит видимую подпись горячей клавиши.
+		QString description;
+		// receiver отменяет отложенный вызов при своём уничтожении.
+		QPointer<QObject> receiver;
+		// action передаёт нажатие получателю.
+		std::function<void()> action;
+	};
+	// hotkeys хранит действующие регистрации под ключами настроек OBS.
+	QHash<QString, Hotkey> hotkeys;
+	// hotkeyAdds считает попытки зарегистрировать отдельную команду.
+	int hotkeyAdds = 0;
+	// hotkeyBindingLoads считает загрузки назначений независимо от доставки нажатий.
+	int hotkeyBindingLoads = 0;
+	// hotkeyRemovals считает вызовы снятия регистраций, включая откат частичной загрузки.
+	int hotkeyRemovals = 0;
+	// rejectHotkeyAt задаёт номер неудачной попытки. Ноль оставляет регистрацию без отказов.
+	int rejectHotkeyAt = 0;
 	// Действующая подписка на события Frontend.
 	EventCallback activeCallback = nullptr;
 	// Заимствованный контекст действующей подписки.

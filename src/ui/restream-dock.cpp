@@ -1454,11 +1454,29 @@ void RestreamDock::refreshOperations()
 			   operations.current->context == stateStore_.dockContext());
 }
 
+// Использует сигнал и условие доступности настоящей кнопки. QAbstractButton::click игнорирует выключенную кнопку.
+void RestreamDock::activateSessionAction(OperationAction action)
+{
+	switch (action) {
+	case OperationAction::Pause:
+		pause_->click();
+		break;
+	case OperationAction::Resume:
+		resume_->click();
+		break;
+	case OperationAction::StopAll:
+		stop_->click();
+		break;
+	default:
+		break;
+	}
+}
+
 // Передаёт action Pause/Resume/StopAll исходной Session. Завершение эфира требует подтверждения;
 // состав выходов здесь не выбирается.
 void RestreamDock::dispatchSessionAction(OperationAction action)
 {
-	if (!restream_ || !stateStore_.dockServer().session)
+	if (stopConfirmation_ || !restream_ || !stateStore_.dockServer().session)
 		return;
 	// context и sessionId сохраняют цель до вложенного event loop диалога.
 	const auto context = stateStore_.dockContext();
@@ -1470,6 +1488,7 @@ void RestreamDock::dispatchSessionAction(OperationAction action)
 		const QPointer<QMessageBox> confirmation =
 			new QMessageBox(QMessageBox::Question, text_("Operation.ConfirmTitle"),
 					text_("Operation.ConfirmStopAll"), QMessageBox::Yes | QMessageBox::No, this);
+		stopConfirmation_ = confirmation;
 		confirmation->setDefaultButton(QMessageBox::No);
 		localizeConfirmation(*confirmation, text_);
 		// choice относится только к исходной цели, которую контроллер проверяет повторно.

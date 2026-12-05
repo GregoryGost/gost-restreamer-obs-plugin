@@ -68,7 +68,7 @@ if ($Mode -eq 'Start') {
     $pluginConfig=Join-Path $configuration 'plugin_config/gost-restreamer-obs-plugin'
     if (-not (Test-Path -LiteralPath $configuration)) {
         $null=New-Item -ItemType Directory -Path $profile,$scenes,$pluginConfig -Force
-        [IO.File]::WriteAllText((Join-Path $configuration 'global.ini'),"[General]`nLastVersion=553648129`nEnableAutoUpdates=false`nBrowserHWAccel=false`n",[Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText((Join-Path $configuration 'global.ini'),"[General]`nLastVersion=553648131`nEnableAutoUpdates=false`nBrowserHWAccel=false`n",[Text.UTF8Encoding]::new($false))
         [IO.File]::WriteAllText((Join-Path $configuration 'user.ini'),"[General]`nFirstRun=true`nConfirmOnExit=false`nLanguage=$Locale`n[Basic]`nProfile=Isolated`nProfileDir=Isolated`nSceneCollection=Isolated`nSceneCollectionFile=Isolated`nConfigOnNewProfile=false`n[BasicWindow]`nPreviewEnabled=false`nSysTrayEnabled=false`n",[Text.UTF8Encoding]::new($false))
         [IO.File]::WriteAllText((Join-Path $profile 'basic.ini'),"[General]`nName=Isolated`n[Video]`nBaseCX=640`nBaseCY=360`nOutputCX=640`nOutputCY=360`nFPSType=0`nFPSCommon=30`n",[Text.UTF8Encoding]::new($false))
         # scene содержит единственную пустую сцену без пользовательских источников.

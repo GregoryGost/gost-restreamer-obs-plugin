@@ -1,9 +1,12 @@
 #include "obs-frontend.hpp"
 
 #include <util/bmem.h>
+#include <util/config-file.h>
 
 #include <QAction>
 #include <QByteArray>
+#include <QMetaObject>
+#include <QDebug>
 #include <QMainWindow>
 #include <QMenu>
 #include <QMenuBar>
@@ -71,8 +74,10 @@ template<typename Counter> FrameCounterReading frameCounters(Counter skipped, Co
 
 } // namespace
 
+// Снимает оставшиеся регистрации, если обычный жизненный цикл ещё их не освободил.
 OBSFrontend::~OBSFrontend()
 {
+	removeHotkeys();
 	releaseStatistics();
 }
 
@@ -148,6 +153,68 @@ void OBSFrontend::removeEventCallback(EventCallback callback, void *cookie)
 	obs_frontend_remove_event_callback(&OBSFrontend::onEvent, this);
 	callback_ = nullptr;
 	cookie_ = nullptr;
+}
+
+// Сначала выделяет устойчивый контекст, затем передаёт его OBS. Возвращает false при отказе регистрации.
+bool OBSFrontend::addHotkey(const char *name, const QString &description, QObject *receiver,
+			    std::function<void()> action)
+{
+	// label хранит UTF-8 подпись, пока OBS копирует её в запись горячей клавиши.
+	const auto label = description.toUtf8();
+	hotkeys_.push_back(std::make_unique<Hotkey>(Hotkey{QByteArray(name), receiver, std::move(action)}));
+	// hotkey сохраняет один адрес независимо от роста вектора и остаётся доступен callback до отмены регистрации.
+	auto &hotkey = *hotkeys_.back();
+	hotkey.id = obs_hotkey_register_frontend(hotkey.name.constData(), label.constData(), &OBSFrontend::onHotkey,
+						 &hotkey);
+	if (hotkey.id != OBS_INVALID_HOTKEY_ID)
+		return true;
+	hotkeys_.pop_back();
+	return false;
+}
+
+// Загружает назначения после открытия профиля OBS. Отсутствие записи снимает комбинацию предыдущего профиля.
+void OBSFrontend::loadHotkeyBindings()
+{
+	// profile заимствован до возврата из вызова в GUI-потоке, где OBS меняет активный профиль.
+	auto *profile = obs_frontend_get_profile_config();
+	if (!profile)
+		return;
+	// hotkey указывает на зарегистрированное действие, для которого OBS использует отдельный ключ профиля.
+	for (const auto &hotkey : hotkeys_) {
+		// json принадлежит конфигурации OBS. document и bindings удерживают разобранные данные до загрузки.
+		const char *json = config_get_string(profile, "Hotkeys", hotkey->name.constData());
+		const std::unique_ptr<obs_data_t, decltype(&obs_data_release)> document(
+			json && *json ? obs_data_create_from_json(json) : nullptr, &obs_data_release);
+		const std::unique_ptr<obs_data_array_t, decltype(&obs_data_array_release)> bindings(
+			document ? obs_data_get_array(document.get(), "bindings") : nullptr, &obs_data_array_release);
+		obs_hotkey_load(hotkey->id, bindings.get());
+	}
+}
+
+// Синхронно снимает регистрации libobs до освобождения переданных ему контекстов.
+void OBSFrontend::removeHotkeys() noexcept
+{
+	// hotkey удерживает контекст до снятия регистрации. OBS 33.0.3 освобождает запись клавиши
+	// до удаления её привязок, поэтому сначала снимаем привязки и освобождаем удержанные нажатия.
+	for (const auto &hotkey : hotkeys_) {
+		obs_hotkey_load(hotkey->id, nullptr);
+		obs_hotkey_unregister(hotkey->id);
+	}
+	hotkeys_.clear();
+}
+
+// Ставит обработку нажатия в очередь Qt. Callback возвращается до показа диалога или вызова OBS из UI.
+void OBSFrontend::onHotkey(void *cookie, obs_hotkey_id, obs_hotkey_t *, bool pressed) noexcept
+{
+	if (!pressed)
+		return;
+	// hotkey заимствован до возврата из callback. В очереди Qt остаётся собственная копия action.
+	const auto &hotkey = *static_cast<const Hotkey *>(cookie);
+	try {
+		QMetaObject::invokeMethod(hotkey.receiver, hotkey.action, Qt::QueuedConnection);
+	} catch (...) {
+		qWarning("Не удалось поставить нажатие горячей клавиши GOST Restreamer в очередь.");
+	}
 }
 
 QString OBSFrontend::currentProfile() const

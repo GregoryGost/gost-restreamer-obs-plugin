@@ -1,7 +1,7 @@
 #Requires -Version 7.0
 <#
 .SYNOPSIS
-Проверяет загрузку и базовый интерфейс плагина двумя запусками отдельной OBS 33.0.1.
+Проверяет загрузку и базовый интерфейс плагина двумя запусками отдельной OBS 33.0.3.
 .DESCRIPTION
 Требуется свежая копия OBS внутри рабочего каталога проекта без config и уже запущенного экземпляра из этого пути.
 Создаются пустые профиль/сцена и локализованная конфигурация, затем запускаются OBS и отдельный
@@ -16,6 +16,9 @@ Portable использует собственный config/ и plugins/. Normal
 проверки системной раскладки; при ограничении проверок рабочим каталогом проекта допустим только Portable.
 .PARAMETER Locale
 Локализация ru-RU или en-US для новой конфигурации; каждая требует отдельной свежей копии.
+.PARAMETER VerifyBroadcastHotkeys
+Проверяет горячие клавиши GOST Restreamer в штатных настройках OBS. Первый запуск назначает
+тестовые сочетания и проверяет смену профиля, второй проверяет восстановление и удаление.
 .PARAMETER StartupTimeoutSeconds
 Бюджет ожидания журнала готовности и единственного главного окна, не задержка, после которой
 готовность предполагается без проверки. ShutdownTimeoutSeconds ограничивает штатное завершение.
@@ -26,7 +29,8 @@ param(
     [ValidateSet('Portable', 'Normal')][string] $Mode = 'Portable',
     [ValidateSet('ru-RU', 'en-US')][string] $Locale = 'ru-RU',
     [ValidateRange(5, 60)][int] $StartupTimeoutSeconds = 45,
-    [ValidateRange(5, 30)][int] $ShutdownTimeoutSeconds = 20
+    [ValidateRange(5, 30)][int] $ShutdownTimeoutSeconds = 20,
+    [switch] $VerifyBroadcastHotkeys
 )
 
 $ErrorActionPreference = 'Stop'
@@ -53,7 +57,7 @@ public static class ObsFixtureWindowControl {
             if (ownerProcess == processId && IsWindowVisible(window) && GetWindow(window, 4) == IntPtr.Zero) {
                 var title = new StringBuilder(1024);
                 GetWindowTextW(window, title, title.Capacity);
-                if (title.ToString().StartsWith("OBS 33.0.1 - ", StringComparison.Ordinal))
+                if (title.ToString().StartsWith("OBS 33.0.3 - ", StringComparison.Ordinal))
                     matches.Add(window);
             }
             return true;
@@ -197,8 +201,8 @@ public static class ObsNativeFolders {
 $root = Assert-WorkspacePath $ObsRoot
 $executable = Assert-WorkspacePath (Join-Path $root 'bin/64bit/obs64.exe')
 $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($executable)
-if ($version.ProductVersion -notmatch '^33\.0\.1(?:\D|$)') {
-    throw 'Изолированный экземпляр должен использовать OBS Studio 33.0.1.'
+if ($version.ProductVersion -notmatch '^33\.0\.3(?:\D|$)') {
+    throw 'Изолированный экземпляр должен использовать OBS Studio 33.0.3.'
 }
 $normalPluginRoot = 'C:\ProgramData\obs-studio\plugins\gost-restreamer-obs-plugin'
 $workspaceBinary = Assert-WorkspacePath (Join-Path $PSScriptRoot '../../build_x64/RelWithDebInfo/gost-restreamer-obs-plugin.dll')
@@ -260,7 +264,7 @@ $scenes = Join-Path $configuration 'basic/scenes'
 $null = New-Item -ItemType Directory -Path $profileDirectory, $scenes -Force
 $globalConfig = @"
 [General]
-LastVersion=553648129
+LastVersion=553648131
 EnableAutoUpdates=false
 BrowserHWAccel=false
 "@
@@ -286,6 +290,14 @@ SysTrayEnabled=false
 [IO.File]::WriteAllText((Join-Path $configuration 'global.ini'), $globalConfig, [Text.UTF8Encoding]::new($false))
 [IO.File]::WriteAllText((Join-Path $configuration 'user.ini'), $userConfig, [Text.UTF8Encoding]::new($false))
 [IO.File]::WriteAllText((Join-Path $profileDirectory 'basic.ini'), "[General]`nName=Isolated`n[Video]`nBaseCX=640`nBaseCY=360`nOutputCX=640`nOutputCY=360`nFPSType=0`nFPSCommon=30`n", [Text.UTF8Encoding]::new($false))
+if ($VerifyBroadcastHotkeys) {
+    # alternateProfile использует те же параметры видео и самостоятельный профиль с пустыми назначениями.
+    $alternateProfile = Join-Path (Split-Path -Parent $profileDirectory) 'HotkeyCheck'
+    $null = New-Item -ItemType Directory -Path $alternateProfile
+    # alternateConfig копирует тестовые параметры видео. Имя HotkeyCheck позволяет выбрать профиль в меню OBS.
+    $alternateConfig = [IO.File]::ReadAllText((Join-Path $profileDirectory 'basic.ini')).Replace('Name=Isolated', 'Name=HotkeyCheck')
+    [IO.File]::WriteAllText((Join-Path $alternateProfile 'basic.ini'), $alternateConfig, [Text.UTF8Encoding]::new($false))
+}
 $scene = @{
     name = 'Isolated'; current_scene = 'Blank'; current_program_scene = 'Blank'
     scene_order = @(@{ name = 'Blank' }); groups = @(); transitions = @()
@@ -371,7 +383,7 @@ foreach ($launch in @(1, 2)) {
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $source = [IO.File]::ReadAllText($env:GOST_UIA_SCRIPT, [Text.Encoding]::UTF8)
-& ([scriptblock]::Create($source)) -ObsProcessId ([int]$env:GOST_UIA_PID) -ExpectedExecutable $env:GOST_UIA_EXECUTABLE -ExpectedStartTicks ([long]$env:GOST_UIA_START) -MainWindowHandle ([long]$env:GOST_UIA_WINDOW) -WorkspaceRoot $env:GOST_UIA_ROOT -ExpectedPluginPath $env:GOST_UIA_PLUGIN -ExpectedPluginSHA256 $env:GOST_UIA_PLUGIN_SHA -Locale $env:GOST_UIA_LOCALE -Launch ([int]$env:GOST_UIA_LAUNCH) -ExpectedDockLeft ([int]$env:GOST_UIA_DOCK_LEFT) -ExpectedDockTop ([int]$env:GOST_UIA_DOCK_TOP)
+& ([scriptblock]::Create($source)) -ObsProcessId ([int]$env:GOST_UIA_PID) -ExpectedExecutable $env:GOST_UIA_EXECUTABLE -ExpectedStartTicks ([long]$env:GOST_UIA_START) -MainWindowHandle ([long]$env:GOST_UIA_WINDOW) -WorkspaceRoot $env:GOST_UIA_ROOT -ExpectedPluginPath $env:GOST_UIA_PLUGIN -ExpectedPluginSHA256 $env:GOST_UIA_PLUGIN_SHA -Locale $env:GOST_UIA_LOCALE -Launch ([int]$env:GOST_UIA_LAUNCH) -ExpectedDockLeft ([int]$env:GOST_UIA_DOCK_LEFT) -ExpectedDockTop ([int]$env:GOST_UIA_DOCK_TOP) -VerifyBroadcastHotkeys:($env:GOST_UIA_BROADCAST_HOTKEYS -eq 'true')
 '@
     # Нативная UI Automation выполняется отдельным процессом с явно переданной идентичностью тестового OBS.
     $uiStart = [Diagnostics.ProcessStartInfo]::new()
@@ -398,6 +410,7 @@ $source = [IO.File]::ReadAllText($env:GOST_UIA_SCRIPT, [Text.Encoding]::UTF8)
     $uiStart.Environment['GOST_UIA_LAUNCH'] = $launch.ToString()
     $uiStart.Environment['GOST_UIA_DOCK_LEFT'] = $expectedDockLeft.ToString()
     $uiStart.Environment['GOST_UIA_DOCK_TOP'] = $expectedDockTop.ToString()
+    $uiStart.Environment['GOST_UIA_BROADCAST_HOTKEYS'] = $VerifyBroadcastHotkeys.IsPresent.ToString().ToLowerInvariant()
     $uiStart.Environment['GOST_UIA_PLUGIN'] = $binary
     $uiStart.Environment['GOST_UIA_PLUGIN_SHA'] = $expectedBinaryHash
     $uiStart.Environment['TEMP'] = $root
@@ -458,6 +471,29 @@ $source = [IO.File]::ReadAllText($env:GOST_UIA_SCRIPT, [Text.Encoding]::UTF8)
     }
     if ($logText -match '(?i)(failed to load|failed to open|not found|legacy)[^\r\n]*gost-restreamer-obs-plugin|gost-restreamer-obs-plugin[^\r\n]*(failed|legacy)') {
         throw 'OBS сообщил об ошибке загрузки или прежнем формате размещения плагина.'
+    }
+    if ($VerifyBroadcastHotkeys) {
+        # profileLines читает профиль только после штатного сохранения и закрытия OBS.
+        $profileLines = Get-Content -LiteralPath (Join-Path $profileDirectory 'basic.ini') -Encoding utf8
+        # expectedBindings сопоставляет три постоянных имени тестовым виртуальным клавишам OBS.
+        $expectedBindings = @{
+            'GOSTRestreamer.Pause' = 'OBS_KEY_F13'
+            'GOSTRestreamer.Resume' = 'OBS_KEY_F14'
+            'GOSTRestreamer.EndBroadcast' = 'OBS_KEY_F15'
+        }
+        # hotkeyId адресует одну запись OBS. Строка должна встречаться в профиле один раз.
+        foreach ($hotkeyId in $expectedBindings.Keys) {
+            # prefix и savedLines отделяют точное имя настройки от JSON назначения.
+            $prefix = $hotkeyId + '='
+            $savedLines = @($profileLines | Where-Object { $_.StartsWith($prefix, [StringComparison]::Ordinal) })
+            if ($savedLines.Count -ne 1) { throw ('Профиль OBS не содержит единственное назначение ' + $hotkeyId) }
+            # bindings содержит фактические комбинации из сохранённой записи, включая пустой массив после очистки.
+            $bindings = @(($savedLines[0].Substring($prefix.Length) | ConvertFrom-Json).bindings)
+            if (($launch -eq 1 -and ($bindings.Count -ne 1 -or $bindings[0].key -cne $expectedBindings[$hotkeyId])) -or
+                ($launch -eq 2 -and $bindings.Count -ne 0)) {
+                throw ('Профиль OBS сохранил неверное назначение ' + $hotkeyId)
+            }
+        }
     }
     $checkName = if ($Mode -eq 'Portable') { 'PortableObs' } else { 'NormalObs' }
     $obsResult = [pscustomobject]@{ Check = $checkName; Mode = $Mode; Launch = $launch; Version = $version.ProductVersion; Locale = $Locale

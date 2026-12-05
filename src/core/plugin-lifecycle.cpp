@@ -435,6 +435,11 @@ bool PluginLifecycle::load()
 		// Пункт «Сервис» открывает прежнее единственное окно; удаление Runtime отключает обработчик.
 		connect(runtime_->managementAction.data(), &QAction::triggered, runtime_.get(),
 			[this] { openManagementWindow(); });
+		if (!addBroadcastHotkeys()) {
+			qWarning("Не удалось зарегистрировать горячие клавиши GOST Restreamer.");
+			shutdown();
+			return false;
+		}
 		runtime_->chat->installMenu();
 		frontend_.addEventCallback(&PluginLifecycle::frontendEvent, this);
 		callbackRegistered_ = true;
@@ -446,6 +451,37 @@ bool PluginLifecycle::load()
 	}
 }
 
+// Регистрирует три действия с постоянными именами. Выбор команды и её доступность определяет Dock.
+bool PluginLifecycle::addBroadcastHotkeys()
+{
+	// BroadcastHotkey связывает команду Dock с именем настройки OBS и ключом перевода.
+	struct BroadcastHotkey {
+		// name сохраняется OBS в профиле, независимо от языка интерфейса.
+		const char *name;
+		// descriptionKey указывает на подпись для списка горячих клавиш OBS.
+		const char *descriptionKey;
+		// action выбирает кнопку, которая уже управляет этой операцией с эфиром.
+		OperationAction action;
+	};
+	// commands перечисляет отдельные настройки OBS без предустановленных комбинаций.
+	constexpr BroadcastHotkey commands[] = {
+		{"GOSTRestreamer.Pause", "Hotkey.Pause", OperationAction::Pause},
+		{"GOSTRestreamer.Resume", "Hotkey.Resume", OperationAction::Resume},
+		{"GOSTRestreamer.EndBroadcast", "Hotkey.EndBroadcast", OperationAction::StopAll},
+	};
+	// command описывает регистрируемое действие. Обработчик в очереди Qt выполняет его только при живом Dock.
+	for (const auto &command : commands) {
+		if (!frontend_.addHotkey(command.name, text_(command.descriptionKey), runtime_.get(),
+					 [this, action = command.action] {
+						 if (!shuttingDown_ && runtime_ && runtime_->dock)
+							 runtime_->dock->activateSessionAction(action);
+					 }))
+			return false;
+	}
+	return true;
+}
+
+// Прекращает приём горячих клавиш до отмены команд и удаления получателей Qt.
 void PluginLifecycle::shutdown() noexcept
 {
 	if (shuttingDown_) {
@@ -455,6 +491,7 @@ void PluginLifecycle::shutdown() noexcept
 	shuttingDown_ = true;
 	Q_ASSERT(!runtime_ || QThread::currentThread() == thread());
 	if (runtime_) {
+		frontend_.removeHotkeys();
 		// Окно и доставка отказов завершаются до сервисов и любых callbacks отмены.
 		runtime_->shutdownPresenter();
 		runtime_->chat->shutdown();
@@ -570,6 +607,8 @@ void PluginLifecycle::frontendEvent(FrontendEvent event, void *cookie) noexcept
 	}
 }
 
+// Синхронно завершает работу по Exit, в остальных случаях доставляет события в GUI.
+// Загрузка OBS и смена профиля обновляют назначения перед обработкой состояния эфира.
 void PluginLifecycle::handleEvent(FrontendEvent event, bool reliableProfile)
 {
 	// EXIT является последней разрешённой фазой Frontend API. Остальные события можно поставить
@@ -598,6 +637,8 @@ void PluginLifecycle::handleEvent(FrontendEvent event, bool reliableProfile)
 			Qt::QueuedConnection);
 		return;
 	}
+	if (event == FrontendEvent::FinishedLoading || event == FrontendEvent::ProfileChanged)
+		frontend_.loadHotkeyBindings();
 	runtime_->controller->handleEvent(event, reliableProfile);
 }
 

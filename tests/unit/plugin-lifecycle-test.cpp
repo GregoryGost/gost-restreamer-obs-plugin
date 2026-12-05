@@ -198,6 +198,46 @@ void replyConnectionRead(const HttpServer::Request &request)
 		HttpServer::reply(request, "{}", 404);
 }
 
+// Задаёт выбранную RUNNING Session и петлевой адрес для штатного исполнителя команд.
+// server отвечает на проверочное чтение; полученный POST остаётся в журнале без квитанции до очистки.
+void prepareHotkeySession(gost::StateStore &state, HttpServer &server, bool paused)
+{
+	state.setConnection(server.origin().toString(), gost::ConnectionStatus::Connected);
+	// stream задаёт тот же рабочий выбор, которому принадлежит JSON Session петлевого сервера.
+	gost::api::Stream stream;
+	stream.id = QStringLiteral("stream");
+	stream.name = QStringLiteral("Основной");
+	state.setStreams({stream}, true);
+	state.setSelection(stream.id, true, {}, {}, QStringLiteral("profile"));
+	// metadata подтверждает адрес текущего эфира и его сохранённую паузу независимо от активности OBS.
+	gost::DockServerState metadata;
+	metadata.sessionStatus = {gost::RuntimeAvailability::Fresh, true, {}};
+	metadata.session = gost::DockSession{QStringLiteral("session"), QStringLiteral("RUNNING"), paused};
+	state.setDockServer(metadata);
+
+	// Обработчик обслуживает проверку исходной Session, оставляя окончание команды за пределами сценария.
+	server.handler = [paused](const HttpServer::Request &request) {
+		if (request.method == "GET" && request.target == "/api/v1/sessions/session") {
+			// session содержит сохранённое состояние исходного эфира до отправки команды.
+			auto session = fixture::session();
+			session.insert(QStringLiteral("desired_paused"), paused);
+			HttpServer::reply(request, fixture::bytes(session));
+		}
+	};
+}
+
+// Возвращает запросы из журнала server в порядке приёма, пропуская только фоновое чтение каталога заглушек.
+QList<HttpServer::Request> hotkeyRequests(const HttpServer &server)
+{
+	// requests сохраняет проверочное чтение Session и любой запрос на изменение серверного состояния.
+	auto requests = server.requests;
+	// Предикат исключает только GET каталога. Любой другой метод на том же маршруте остаётся в журнале.
+	requests.removeIf([](const HttpServer::Request &request) {
+		return request.method == "GET" && request.target == "/api/v1/fallback-assets?limit=100";
+	});
+	return requests;
+}
+
 // Предоставляет Dock настоящие контроллеры и локальный сервер, не подключая наблюдатель к backend.
 // Это позволяет проверять UI-намерение и точный POST без имитации успешного завершения команды.
 class OutputDockRig final {
@@ -346,6 +386,20 @@ private slots:
 	void commandFailureRemainsInStateStore_data();
 	// Результат и причина отказа остаются в StateStore без блока отчёта в Dock.
 	void commandFailureRemainsInStateStore();
+	// Запускает регистрацию и загрузку назначений на обеих локализациях.
+	void nativeHotkeysFollowProfile_data();
+	// Проверяет независимые регистрации, подписи и смену назначений вместе с профилем OBS.
+	void nativeHotkeysFollowProfile();
+	// Проверяет полный откат после частичной регистрации команд OBS.
+	void hotkeyRegistrationFailureReleasesResources();
+	// Задаёт исходное состояние Session и ожидаемый маршрут паузы или возобновления.
+	void hotkeysPauseAndResumeHiddenDock_data();
+	// Проверяет адресацию выбранной Session и отклонение недоступных действий при скрытом Dock.
+	void hotkeysPauseAndResumeHiddenDock();
+	// Задаёт ответ подтверждения, замену Session и завершение OBS при ожидающей доставке нажатия.
+	void endBroadcastHotkeyKeepsOriginalIntent_data();
+	// Проверяет подтверждение, защиту исходной цели и отмену доставки при выходе OBS.
+	void endBroadcastHotkeyKeepsOriginalIntent();
 	// До первого события StateStore не выдаёт неизвестные наблюдения OBS за полученные значения.
 	void stateStartsUnobserved();
 	// Сигнал изменения OBS доставляется после установки новых значений состояния.
@@ -1099,6 +1153,264 @@ void PluginLifecycleTest::registersBeforeFrontendReady()
 	QVERIFY(lifecycle.stateStore());
 	QVERIFY(!lifecycle.stateStore()->profileName().has_value());
 	QVERIFY(!lifecycle.stateStore()->streamingActive().has_value());
+}
+
+// Использует реальные словари OBS для обеих локализаций плагина.
+void PluginLifecycleTest::nativeHotkeysFollowProfile_data()
+{
+	QTest::addColumn<QString>("locale");
+	QTest::newRow("ru-RU") << QStringLiteral("ru-RU");
+	QTest::newRow("en-US") << QStringLiteral("en-US");
+}
+
+// Проверяет три стабильных имени и сопоставление каждой команды собственной локализованной подписи.
+void PluginLifecycleTest::nativeHotkeysFollowProfile()
+{
+	// locale определяет поставляемый словарь интерфейса OBS.
+	QFETCH(QString, locale);
+	// frontend сохраняет отдельные регистрации и учитывает обращения к назначениям профиля.
+	FakeFrontend frontend;
+	// text читает подписи для выбранной локали.
+	const auto text = localeLookup(locale);
+	// lifecycle регистрирует действия и обновляет назначения при смене OBS Profile.
+	gost::PluginLifecycle lifecycle(frontend, text);
+	QVERIFY(lifecycle.load());
+	QVERIFY(lifecycle.load());
+	QCOMPARE(frontend.hotkeyAdds, 3);
+	QCOMPARE(frontend.hotkeys.size(), 3);
+	QCOMPARE(frontend.hotkeys.value(QStringLiteral("GOSTRestreamer.Pause")).description, text("Hotkey.Pause"));
+	QCOMPARE(frontend.hotkeys.value(QStringLiteral("GOSTRestreamer.Resume")).description, text("Hotkey.Resume"));
+	QCOMPARE(frontend.hotkeys.value(QStringLiteral("GOSTRestreamer.EndBroadcast")).description,
+		 text("Hotkey.EndBroadcast"));
+	QCOMPARE(frontend.hotkeyBindingLoads, 0);
+
+	frontend.emitEvent(gost::FrontendEvent::FinishedLoading);
+	QCOMPARE(frontend.hotkeyBindingLoads, 1);
+	frontend.emitEvent(gost::FrontendEvent::StreamingStarted);
+	QCOMPARE(frontend.hotkeyBindingLoads, 1);
+	frontend.profile = QStringLiteral("Второй профиль");
+	frontend.emitEvent(gost::FrontendEvent::ProfileChanged);
+	QCOMPARE(frontend.hotkeyBindingLoads, 2);
+	QCOMPARE(frontend.hotkeyAdds, 3);
+	QCOMPARE(frontend.hotkeys.size(), 3);
+
+	frontend.emitEvent(gost::FrontendEvent::Exit);
+	QVERIFY(frontend.hotkeys.isEmpty());
+	QCOMPARE(frontend.hotkeyRemovals, 1);
+	lifecycle.shutdown();
+	QCOMPARE(frontend.hotkeyRemovals, 1);
+	QCOMPARE(frontend.callsAfterExit, 0);
+}
+
+// Частичный отказ снимает обе предыдущие регистрации и освобождает остальные ресурсы плагина.
+void PluginLifecycleTest::hotkeyRegistrationFailureReleasesResources()
+{
+	// frontend отклоняет третью команду после принятия первых двух.
+	FakeFrontend frontend;
+	frontend.rejectHotkeyAt = 3;
+	// lifecycle остаётся пустым после отката и допускает повторную очистку.
+	gost::PluginLifecycle lifecycle(frontend, localeLookup());
+	QVERIFY(!lifecycle.load());
+	QCOMPARE(frontend.hotkeyAdds, 3);
+	QVERIFY(frontend.hotkeys.isEmpty());
+	QCOMPARE(frontend.hotkeyRemovals, 1);
+	QCOMPARE(frontend.hotkeyBindingLoads, 0);
+	QVERIFY(!frontend.activeCallback && !frontend.dock && !frontend.managementAction);
+	QVERIFY(!lifecycle.stateStore());
+	lifecycle.shutdown();
+	QCOMPARE(frontend.hotkeyRemovals, 1);
+}
+
+// Описывает ожидаемые маршруты команд независимо от того, какой виджет отображён.
+void PluginLifecycleTest::hotkeysPauseAndResumeHiddenDock_data()
+{
+	QTest::addColumn<bool>("paused");
+	QTest::addColumn<QString>("hotkey");
+	QTest::addColumn<QString>("disabledHotkey");
+	QTest::addColumn<QByteArray>("target");
+	QTest::newRow("pause-running")
+		<< false << QStringLiteral("GOSTRestreamer.Pause") << QStringLiteral("GOSTRestreamer.Resume")
+		<< QByteArray("/api/v1/sessions/session/pause");
+	QTest::newRow("resume-paused")
+		<< true << QStringLiteral("GOSTRestreamer.Resume") << QStringLiteral("GOSTRestreamer.Pause")
+		<< QByteArray("/api/v1/sessions/session/resume");
+}
+
+// Скрытый Dock принимает только доступную команду и сохраняет штатную трансляцию OBS.
+void PluginLifecycleTest::hotkeysPauseAndResumeHiddenDock()
+{
+	// paused описывает сохранённое состояние Session; hotkey доступна в этой фазе, disabledHotkey недоступна.
+	// target отсылает к полному REST-маршруту единственного допустимого POST.
+	QFETCH(bool, paused);
+	QFETCH(QString, hotkey);
+	QFETCH(QString, disabledHotkey);
+	QFETCH(QByteArray, target);
+	// server обслуживает проверочное чтение синтетической Session и записывает весь петлевой трафик.
+	HttpServer server;
+	QVERIFY(server.listen());
+	// frontend моделирует уже запущенный выход OBS и доставляет нажатия как отложенные вызовы.
+	FakeFrontend frontend;
+	frontend.streaming = true;
+	// lifecycle использует штатный Dock и исполнитель Session, настройки остаются в памяти.
+	gost::PluginLifecycle lifecycle(frontend, localeLookup());
+	QVERIFY(lifecycle.load());
+	lifecycle.settingsStore()->setAutoConnect(false);
+	frontend.emitEvent(gost::FrontendEvent::FinishedLoading);
+	QVERIFY(frontend.dock && !frontend.dock->isVisible());
+	// state принадлежит Runtime и отражает исходную фазу и публичный результат команды.
+	auto &state = *lifecycle.stateStore();
+	QVERIFY(frontend.fireHotkey(hotkey, true));
+	dispatchQueuedEvents();
+	QVERIFY(!state.operations().current);
+
+	prepareHotkeySession(state, server, paused);
+	frontend.fireHotkey(hotkey, false);
+	QVERIFY(frontend.fireHotkey(disabledHotkey, true));
+	dispatchQueuedEvents();
+	QVERIFY(!state.operations().current);
+	QVERIFY(hotkeyRequests(server).isEmpty());
+
+	QVERIFY(frontend.fireHotkey(hotkey, true));
+	QTRY_VERIFY_WITH_TIMEOUT(hotkeyRequests(server).size() >= 2, 1500);
+	// requests фиксирует проверочное чтение и следующую за ним команду для исходной Session.
+	const auto requests = hotkeyRequests(server);
+	QCOMPARE(requests.size(), 2);
+	QCOMPARE(requests.at(0).target, QByteArray("/api/v1/sessions/session"));
+	QCOMPARE(requests.at(0).method, QByteArray("GET"));
+	QCOMPARE(requests.at(1).target, target);
+	QCOMPARE(requests.at(1).method, QByteArray("POST"));
+	QVERIFY(frontend.streaming);
+	QCOMPARE(frontend.stopRequests, 0);
+	QVERIFY(!frontend.dock->isVisible());
+}
+
+// Различает отмену, согласие, отсутствие или замену эфира и выход до доставки нажатия.
+void PluginLifecycleTest::endBroadcastHotkeyKeepsOriginalIntent_data()
+{
+	QTest::addColumn<int>("answer");
+	QTest::addColumn<bool>("replaceSession");
+	QTest::addColumn<bool>("withSession");
+	QTest::newRow("no") << int(QMessageBox::No) << false << true;
+	QTest::newRow("yes-original") << int(QMessageBox::Yes) << false << true;
+	QTest::newRow("yes-replaced") << int(QMessageBox::Yes) << true << true;
+	QTest::newRow("without-session") << int(QMessageBox::No) << false << false;
+	QTest::newRow("queued-at-exit") << int(QMessageBox::NoButton) << false << true;
+}
+
+// Повторное нажатие не создаёт второе подтверждение. После согласия исполнитель сохраняет исходную цель.
+void PluginLifecycleTest::endBroadcastHotkeyKeepsOriginalIntent()
+{
+	// answer задаёт ответ, а NoButton моделирует Exit до доставки нажатия.
+	// replaceSession заменяет наблюдаемый эфир до отправки ответа, withSession задаёт его начальное наличие.
+	QFETCH(int, answer);
+	QFETCH(bool, replaceSession);
+	QFETCH(bool, withSession);
+	// server предоставляет исходную Session и записывает поступивший серверный stop.
+	HttpServer server;
+	QVERIFY(server.listen());
+	// frontend отличает запрос остановки OBS от последующего подтверждённого события StreamingStopped.
+	FakeFrontend frontend;
+	frontend.streaming = true;
+	frontend.onStopRequest = [&frontend] {
+		frontend.streaming = false;
+		frontend.emitEvent(gost::FrontendEvent::StreamingStopped);
+	};
+	// lifecycle объединяет настоящий диалог Dock, исполнитель и границу Qt-очереди.
+	gost::PluginLifecycle lifecycle(frontend, localeLookup());
+	QVERIFY(lifecycle.load());
+	lifecycle.settingsStore()->setAutoConnect(false);
+	frontend.emitEvent(gost::FrontendEvent::FinishedLoading);
+	QVERIFY(frontend.dock && !frontend.dock->isVisible());
+	// state содержит выбранную Session до отмены или отправки команды и освобождается при Exit.
+	auto &state = *lifecycle.stateStore();
+	prepareHotkeySession(state, server, false);
+	if (!withSession) {
+		// empty сохраняет подтверждённое чтение с отсутствующей Session выбранного потока.
+		auto empty = state.dockServer();
+		empty.session.reset();
+		state.setDockServer(empty);
+	}
+	// endHotkey адресует отдельную регистрацию завершения эфира.
+	const auto endHotkey = QStringLiteral("GOSTRestreamer.EndBroadcast");
+	QVERIFY(frontend.fireHotkey(endHotkey, true));
+	QVERIFY(!state.operations().current);
+	QVERIFY(!QApplication::activeModalWidget());
+
+	if (answer == QMessageBox::NoButton) {
+		frontend.emitEvent(gost::FrontendEvent::Exit);
+		dispatchQueuedEvents();
+		QVERIFY(frontend.hotkeys.isEmpty());
+		QVERIFY(!QApplication::activeModalWidget());
+		QCOMPARE(frontend.callsAfterExit, 0);
+		QCOMPARE(frontend.stopRequests, 0);
+		QVERIFY(hotkeyRequests(server).isEmpty());
+		return;
+	}
+
+	// confirmed фиксирует первый диалог, safeDefault проверяет выбор No, duplicate обнаруживает повторный диалог.
+	bool confirmed = false;
+	bool safeDefault = false;
+	bool duplicate = false;
+	// repeated фиксирует, что фикстура смогла поставить повторное нажатие в очередь до ответа.
+	bool repeated = false;
+	QVERIFY(QMetaObject::invokeMethod(
+		&lifecycle,
+		[&] {
+			// dialog остаётся исходным подтверждением даже во вложенном цикле второго нажатия.
+			const QPointer<QMessageBox> dialog =
+				qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+			if (!dialog)
+				return;
+			confirmed = true;
+			safeDefault = dialog->defaultButton() &&
+				      dialog->defaultButton() == dialog->button(QMessageBox::No);
+			repeated = frontend.fireHotkey(endHotkey, true);
+			// Ответ доставляется после повторного нажатия и закрывает оба окна при ошибочном дублировании.
+			QMetaObject::invokeMethod(
+				&lifecycle,
+				[&, dialog] {
+					// active обозначает верхний диалог после повторной доставки.
+					auto *active = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+					duplicate = active && active != dialog.data();
+					if (duplicate)
+						active->done(QMessageBox::No);
+					if (replaceSession) {
+						// replacement подменяет наблюдение новой Session того же выбранного Stream.
+						auto replacement = state.dockServer();
+						replacement.session->id = QStringLiteral("new-session");
+						state.setDockServer(replacement);
+					}
+					if (dialog)
+						dialog->done(answer);
+				},
+				Qt::QueuedConnection);
+		},
+		Qt::QueuedConnection));
+	dispatchQueuedEvents();
+	QCOMPARE(confirmed, withSession);
+	if (withSession)
+		QVERIFY(safeDefault && repeated);
+	QVERIFY(!duplicate);
+	QVERIFY(!QApplication::activeModalWidget());
+
+	if (answer == QMessageBox::No || replaceSession) {
+		QVERIFY(!state.operations().current);
+		QVERIFY(hotkeyRequests(server).isEmpty());
+		QCOMPARE(frontend.stopRequests, 0);
+		QVERIFY(frontend.streaming);
+		return;
+	}
+
+	QTRY_VERIFY_WITH_TIMEOUT(hotkeyRequests(server).size() >= 2, 1500);
+	QCOMPARE(frontend.stopRequests, 1);
+	QVERIFY(!frontend.streaming);
+	// requests сохраняет порядок проверочного чтения и остановки той же Session.
+	const auto requests = hotkeyRequests(server);
+	QCOMPARE(requests.size(), 2);
+	QCOMPARE(requests.at(0).method, QByteArray("GET"));
+	QCOMPARE(requests.at(0).target, QByteArray("/api/v1/sessions/session"));
+	QCOMPARE(requests.at(1).method, QByteArray("POST"));
+	QCOMPARE(requests.at(1).target, QByteArray("/api/v1/sessions/session/stop"));
 }
 
 void PluginLifecycleTest::observesCurrentProfileAndStreaming_data()

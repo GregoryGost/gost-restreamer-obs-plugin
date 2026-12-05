@@ -25,7 +25,7 @@
 - Название продукта: `GOST Restreamer`; модуль плагина: `gost-restreamer-obs-plugin`.
 - Тип: нативный плагин OBS Studio, управляющий клиент отдельного сервера.
 - Основной язык: C++20. Дополнительные форматы: CMake, JSON, INI, TOML; QML допускается для будущих явно запрошенных задач.
-- Платформа: Windows 10/11 x64; целевая базовая версия OBS — 33.0.1.
+- Платформа: Windows 10/11 x64; целевая базовая версия OBS — 33.0.3.
 - Источник требований: `gost-obs-plugin-architecture.md`. Архитектура описывает целевое поведение; наличие требования не подтверждает его реализацию или приёмку.
 
 ## Natural Language Profile
@@ -251,7 +251,7 @@ fixtures и существенной конфигурации, включая н
 
 - Граница: CTest и Qt Test 6.11.1. Targets `gost-restreamer-<name>-test`, где name: `lifecycle`, `backend-readonly`, `dto`, `sse`, `state`, `settings`, `network`, `connection`, `stats-baseline`, `obs-stop`, `operations`, `configuration-api`, `configuration`, `configuration-ui`, `settings-preferences`, `fallback-api`, `fallback`, `fallback-ui`, `diagnostics`, `chat-api`, `chat-feed`; имена CTest — `gost-restreamer.<name>`.
 - Тесты в `tests/unit/`, `tests/contract/`, `tests/integration/`, `tests/fixtures/`; текущая диагностика проверяется отдельной группой `gost-restreamer.diagnostics`.
-- Чистые FSM/DTO/SSE/счётчики и порядок команд проверять без настоящего OBS через интерфейсы/fixtures. GUI/loadable DLL и live-приёмка — отдельные проверки Windows + OBS 33.0.1 + изолированный backend.
+- Чистые FSM/DTO/SSE/счётчики и порядок команд проверять без настоящего OBS через интерфейсы/fixtures. GUI/loadable DLL и live-приёмка — отдельные проверки Windows + OBS 33.0.3 + изолированный backend.
 - Реальный пользовательский OBS, эфир, сервер и настройки не использовать как неявную тестовую fixture.
 - Файловая изоляция всех последующих проверок обязательна по `Validation Workspace Boundary`; AppData/ProgramData для них не используются.
 - Команды: `ctest --preset windows-x64`, `ctest --preset windows-x64-release`, `ctest --preset windows-x64-offline`. Успех объявлять только после выполнения на актуальном снимке.
@@ -354,6 +354,7 @@ Upload использует однопроходный файл без полн�
 | Локальные и backend GET | `ctest --preset windows-x64`; `ctest --preset windows-x64-release` |
 | PE/экспорты/раскладка | `tests/integration/Test-PluginArtifact.ps1 -PluginRoot <workspace-stage/plugin> -ExpectedBinary <workspace-DLL> -Dumpbin <dumpbin.exe>` |
 | Изолированный OBS portable | `tests/integration/Test-PortableObs.ps1 -ObsRoot <fresh-workspace-OBS33> -Locale ru-RU` (отдельная свежая среда для `en-US`) |
+| Нативные горячие клавиши в OBS 33.0.3 | `tests/integration/Test-PortableObs.ps1 -ObsRoot <fresh-workspace-OBS33> -Locale ru-RU -VerifyBroadcastHotkeys` (отдельная свежая копия для `en-US`) |
 | Нативные селекторы и отказы dev.8 | `tests/integration/Test-Dev8ProfileNative.ps1 -ObsRoot <подготовленная-portable-копия> -ExpectedBinary <workspace-DLL> -ExpectedBinarySha256 <SHA256> -SnapshotId <снимок> -ResultRoot <пустой-workspace-каталог> -Locale ru-RU -LogMode normal`; отдельно `en-US`/`detailed` |
 | OBS normal / системное размещение | последующие запуски `-Mode Normal` и помощников ProgramData запрещены указанием владельца; использовать только portable и staging внутри workspace |
 | Sanitizers/coverage/benchmarks | none; не настроены |
@@ -406,7 +407,7 @@ OBS 33: DLL в корне каталога плагина, рядом `data/loca
 Он дополняет `Validation Workspace Boundary` и применяется только в рамках
 разрешённой пользователем проверки.
 
-1. Подготовить отдельную portable OBS 33.0.1 внутри `build/test-workspace/`:
+1. Подготовить отдельную portable OBS 33.0.3 внутри `build/test-workspace/`:
    собственные `config/`, `plugins/`, пустые профиль и коллекция `Isolated`,
    актуальная DLL и обе локализации. Для каждой локали — отдельная конфигурация.
    Базовый сценарий — `tests/integration/Test-PortableObs.ps1`; он требует

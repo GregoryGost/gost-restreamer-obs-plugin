@@ -1,11 +1,11 @@
 {
   "dependencies": {
     "obs-studio": {
-      "version": "33.0.1",
+      "version": "33.0.3",
       "baseUrl": "https://github.com/obsproject/obs-studio/archive/refs/tags",
       "label": "OBS sources",
       "hashes": {
-        "windows-x64": "0f228b960c099c6f6bca9f09a0c3516f14fdf1dd96e1d4702145c5d3ba8cba31"
+        "windows-x64": "85a9d6d3dcdb6c972a445e8f0b3c03e1db9d914e9666c3a94bf0a15df4cadce7"
       }
     },
     "prebuilt": {
