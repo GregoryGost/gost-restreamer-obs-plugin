@@ -48,7 +48,7 @@ public:
 		     RestreamController *restream = nullptr, ConnectionController *connection = nullptr);
 	// Освобождает локальные точки отсчёта; Qt удаляет дочерние виджеты.
 	~RestreamDock() override;
-	// Вызывает кнопку Pause, Resume или StopAll с её текущей доступностью даже при скрытом Dock.
+	// Выполняет горячую клавишу с учётом доступности кнопки Dock. StopAll запускается сразу.
 	void activateSessionAction(OperationAction action);
 
 signals:
@@ -81,8 +81,8 @@ private:
 	// До вложенного цикла фиксирует ветвь запуска, после него проверяет ту же цель и время жизни Dock.
 	void outputActions(DockContext context, QString sessionId, QString outputId, QString destinationId,
 			   QToolButton *anchor);
-	// Передаёт намерение исходной Session; завершение эфира отдельно подтверждает диалогом.
-	void dispatchSessionAction(OperationAction action);
+	// Передаёт action для исходной Session. При confirmStop для StopAll показывает диалог.
+	void dispatchSessionAction(OperationAction action, bool confirmStop = true);
 	// Копирует весь показанный состав до подтверждения и передаёт его одному пакетному workflow.
 	void dispatchOutputAction(OperationAction action);
 	// Локальный кеш статистики, независимый от модели команд.

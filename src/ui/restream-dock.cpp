@@ -1454,7 +1454,7 @@ void RestreamDock::refreshOperations()
 			   operations.current->context == stateStore_.dockContext());
 }
 
-// Использует сигнал и условие доступности настоящей кнопки. QAbstractButton::click игнорирует выключенную кнопку.
+// Запускает action горячей клавиши по доступности кнопки. StopAll сразу передаёт намерение контроллеру.
 void RestreamDock::activateSessionAction(OperationAction action)
 {
 	switch (action) {
@@ -1465,23 +1465,24 @@ void RestreamDock::activateSessionAction(OperationAction action)
 		resume_->click();
 		break;
 	case OperationAction::StopAll:
-		stop_->click();
+		if (stop_->isEnabled())
+			dispatchSessionAction(action, /* confirmStop */ false);
 		break;
 	default:
 		break;
 	}
 }
 
-// Передаёт action Pause/Resume/StopAll исходной Session. Завершение эфира требует подтверждения;
-// состав выходов здесь не выбирается.
-void RestreamDock::dispatchSessionAction(OperationAction action)
+// Передаёт action Pause/Resume/StopAll исходной Session. confirmStop нужен для кнопки завершения в Dock.
+// Открытый диалог подтверждения блокирует новые действия с эфиром.
+void RestreamDock::dispatchSessionAction(OperationAction action, bool confirmStop)
 {
 	if (stopConfirmation_ || !restream_ || !stateStore_.dockServer().session)
 		return;
 	// context и sessionId сохраняют цель до вложенного event loop диалога.
 	const auto context = stateStore_.dockContext();
 	const auto sessionId = stateStore_.dockServer().session->id;
-	if (action == OperationAction::StopAll) {
+	if (action == OperationAction::StopAll && confirmStop) {
 		// alive запрещает доступ к доку после завершения OBS во вложенном цикле диалога.
 		const QPointer<RestreamDock> alive(this);
 		// confirmation принадлежит доку; QPointer замечает удаление вместе с родителем.

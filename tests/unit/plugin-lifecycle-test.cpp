@@ -396,10 +396,10 @@ private slots:
 	void hotkeysPauseAndResumeHiddenDock_data();
 	// Проверяет адресацию выбранной Session и отклонение недоступных действий при скрытом Dock.
 	void hotkeysPauseAndResumeHiddenDock();
-	// Задаёт ответ подтверждения, замену Session и завершение OBS при ожидающей доставке нажатия.
-	void endBroadcastHotkeyKeepsOriginalIntent_data();
-	// Проверяет подтверждение, защиту исходной цели и отмену доставки при выходе OBS.
-	void endBroadcastHotkeyKeepsOriginalIntent();
+	// Задаёт вызов с кнопки или горячей клавиши, доступность Session и выход до доставки нажатия.
+	void endBroadcastConfirmationDependsOnInput_data();
+	// Проверяет немедленное завершение с клавиатуры и подтверждение исходной Session в Dock.
+	void endBroadcastConfirmationDependsOnInput();
 	// До первого события StateStore не выдаёт неизвестные наблюдения OBS за полученные значения.
 	void stateStartsUnobserved();
 	// Сигнал изменения OBS доставляется после установки новых значений состояния.
@@ -1284,27 +1284,31 @@ void PluginLifecycleTest::hotkeysPauseAndResumeHiddenDock()
 	QVERIFY(!frontend.dock->isVisible());
 }
 
-// Различает отмену, согласие, отсутствие или замену эфира и выход до доставки нажатия.
-void PluginLifecycleTest::endBroadcastHotkeyKeepsOriginalIntent_data()
+// Задаёт ответы диалога Dock и отдельные случаи горячей клавиши без диалога.
+void PluginLifecycleTest::endBroadcastConfirmationDependsOnInput_data()
 {
 	QTest::addColumn<int>("answer");
 	QTest::addColumn<bool>("replaceSession");
 	QTest::addColumn<bool>("withSession");
-	QTest::newRow("no") << int(QMessageBox::No) << false << true;
-	QTest::newRow("yes-original") << int(QMessageBox::Yes) << false << true;
-	QTest::newRow("yes-replaced") << int(QMessageBox::Yes) << true << true;
-	QTest::newRow("without-session") << int(QMessageBox::No) << false << false;
-	QTest::newRow("queued-at-exit") << int(QMessageBox::NoButton) << false << true;
+	QTest::addColumn<bool>("exitBeforeDispatch");
+	QTest::newRow("dock-no") << int(QMessageBox::No) << false << true << false;
+	QTest::newRow("dock-yes-original") << int(QMessageBox::Yes) << false << true << false;
+	QTest::newRow("dock-yes-replaced") << int(QMessageBox::Yes) << true << true << false;
+	QTest::newRow("hotkey") << int(QMessageBox::NoButton) << false << true << false;
+	QTest::newRow("hotkey-without-session") << int(QMessageBox::NoButton) << false << false << false;
+	QTest::newRow("hotkey-queued-at-exit") << int(QMessageBox::NoButton) << false << true << true;
 }
 
-// Повторное нажатие не создаёт второе подтверждение. После согласия исполнитель сохраняет исходную цель.
-void PluginLifecycleTest::endBroadcastHotkeyKeepsOriginalIntent()
+// Горячая клавиша останавливает выбранный эфир без диалога. Кнопка требует согласия на исходную Session.
+void PluginLifecycleTest::endBroadcastConfirmationDependsOnInput()
 {
-	// answer задаёт ответ, а NoButton моделирует Exit до доставки нажатия.
-	// replaceSession заменяет наблюдаемый эфир до отправки ответа, withSession задаёт его начальное наличие.
+	// answer задаёт ответ на диалог Dock, а NoButton выбирает вызов горячей клавишей.
+	// replaceSession подменяет эфир до ответа, withSession задаёт его начальное наличие.
+	// exitBeforeDispatch завершает OBS до обработки поставленного в очередь нажатия.
 	QFETCH(int, answer);
 	QFETCH(bool, replaceSession);
 	QFETCH(bool, withSession);
+	QFETCH(bool, exitBeforeDispatch);
 	// server предоставляет исходную Session и записывает поступивший серверный stop.
 	HttpServer server;
 	QVERIFY(server.listen());
@@ -1332,11 +1336,14 @@ void PluginLifecycleTest::endBroadcastHotkeyKeepsOriginalIntent()
 	}
 	// endHotkey адресует отдельную регистрацию завершения эфира.
 	const auto endHotkey = QStringLiteral("GOSTRestreamer.EndBroadcast");
-	QVERIFY(frontend.fireHotkey(endHotkey, true));
+	// byHotkey выбирает доставку через Frontend вместо нажатия кнопки Dock.
+	const bool byHotkey = answer == QMessageBox::NoButton;
+	if (byHotkey)
+		QVERIFY(frontend.fireHotkey(endHotkey, true));
 	QVERIFY(!state.operations().current);
 	QVERIFY(!QApplication::activeModalWidget());
 
-	if (answer == QMessageBox::NoButton) {
+	if (exitBeforeDispatch) {
 		frontend.emitEvent(gost::FrontendEvent::Exit);
 		dispatchQueuedEvents();
 		QVERIFY(frontend.hotkeys.isEmpty());
@@ -1353,6 +1360,7 @@ void PluginLifecycleTest::endBroadcastHotkeyKeepsOriginalIntent()
 	bool duplicate = false;
 	// repeated фиксирует, что фикстура смогла поставить повторное нажатие в очередь до ответа.
 	bool repeated = false;
+	// Обработчик отвечает на штатный диалог кнопки и закрывает неожиданный диалог горячей клавиши.
 	QVERIFY(QMetaObject::invokeMethod(
 		&lifecycle,
 		[&] {
@@ -1362,6 +1370,10 @@ void PluginLifecycleTest::endBroadcastHotkeyKeepsOriginalIntent()
 			if (!dialog)
 				return;
 			confirmed = true;
+			if (byHotkey) {
+				dialog->done(QMessageBox::No);
+				return;
+			}
 			safeDefault = dialog->defaultButton() &&
 				      dialog->defaultButton() == dialog->button(QMessageBox::No);
 			repeated = frontend.fireHotkey(endHotkey, true);
@@ -1386,14 +1398,20 @@ void PluginLifecycleTest::endBroadcastHotkeyKeepsOriginalIntent()
 				Qt::QueuedConnection);
 		},
 		Qt::QueuedConnection));
+	if (!byHotkey) {
+		// stopButton запускает тот же обработчик, что и нажатие кнопки в видимом Dock.
+		auto *stopButton = frontend.dock->findChild<QPushButton *>(QStringLiteral("broadcastStopButton"));
+		QVERIFY(stopButton && stopButton->isEnabled());
+		stopButton->click();
+	}
 	dispatchQueuedEvents();
-	QCOMPARE(confirmed, withSession);
-	if (withSession)
+	QCOMPARE(confirmed, !byHotkey);
+	if (!byHotkey)
 		QVERIFY(safeDefault && repeated);
 	QVERIFY(!duplicate);
 	QVERIFY(!QApplication::activeModalWidget());
 
-	if (answer == QMessageBox::No || replaceSession) {
+	if (answer == QMessageBox::No || replaceSession || !withSession) {
 		QVERIFY(!state.operations().current);
 		QVERIFY(hotkeyRequests(server).isEmpty());
 		QCOMPARE(frontend.stopRequests, 0);
