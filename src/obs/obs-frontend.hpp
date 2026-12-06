@@ -4,29 +4,34 @@
 
 #include <obs-frontend-api.h>
 
+#include <QByteArray>
+
 #include <atomic>
 #include <memory>
+#include <vector>
 
 namespace gost {
 
 /**
  * Реализует Frontend для OBS 33 через публичные Frontend/libobs API.
- * Не владеет главным окном, видеоподсистемой или штатным output. Владеет только своим состоянием
- * подписок и слабой ссылкой output. Сильная ссылка берётся на время одной выборки и освобождается
- * соответствующей функцией освобождения OBS, а не delete. Все пользовательские методы вызываются из GUI.
+ * Адаптер хранит контексты горячих клавиш, состояние подписок и слабую ссылку на штатный output.
+ * Сильная ссылка на выход действует только на время выборки и освобождается функцией OBS.
+ * Вызовы владельца выполняются в GUI-потоке. Главное окно и видеоподсистема принадлежат OBS.
  *
- * Сигналы video_reset/reconnect_success могут прийти вне GUI: их обработчики меняют лишь атомарные
- * поколения. Владелец снимает основной callback и вызывает releaseStatistics до конца EXIT. Деструктор
- * повторяет идемпотентную очистку, которая после этого уже не обращается к OBS.
+ * Обработчики video_reset и reconnect_success меняют только атомарные поколения.
+ * До конца EXIT владелец снимает регистрации клавиш до удаления их получателей, отключает основной
+ * обработчик и освобождает статистику. Деструктор повторяет очистку без повторных вызовов OBS.
  */
 class OBSFrontend final : public Frontend {
 public:
-	// Повторяет безопасную очистку подписок статистики при уничтожении адаптера.
+	// Повторяет безопасную очистку горячих клавиш и подписок статистики при уничтожении адаптера.
 	~OBSFrontend() override;
 	// Возвращает заимствованный указатель на главное окно OBS.
 	QWidget *mainWindow() const override;
 	// Добавляет title через Frontend API и возвращает QAction меню OBS без передачи владения.
 	QAction *addToolsMenuAction(const QString &title) override;
+	// Создаёт переключатель оверлея в штатном верхнем меню «Док-панели», если оно доступно.
+	QAction *addDocksMenuAction(const QString &title) override;
 	// Регистрирует виджет как Dock id/title; при успехе владение получает OBS.
 	bool addDock(const char *id, const QString &title, QWidget *widget) override;
 	// Удаляет Dock id через Frontend API вместе с его виджетом.
@@ -35,6 +40,13 @@ public:
 	void addEventCallback(EventCallback callback, void *cookie) override;
 	// Снимает переходник только при совпадении ранее сохранённых callback/cookie.
 	void removeEventCallback(EventCallback callback, void *cookie) override;
+	// Регистрирует горячую клавишу и передаёт нажатия action через очередь получателя receiver.
+	bool addHotkey(const char *name, const QString &description, QObject *receiver,
+		       std::function<void()> action) override;
+	// Перечитывает назначения из текущего профиля. Пустое назначение очищает прежнюю комбинацию.
+	void loadHotkeyBindings() override;
+	// Снимает регистрации до освобождения переданных OBS контекстов и получателей Qt.
+	void removeHotkeys() noexcept override;
 	// Возвращает копию имени текущего профиля и освобождает строку Frontend API.
 	QString currentProfile() const override;
 	// Возвращает копию каталога текущего профиля и освобождает строку Frontend API.
@@ -54,6 +66,23 @@ public:
 	void releaseStatistics() noexcept override;
 
 private:
+	// Запись хранит контекст одной горячей клавиши до синхронного снятия регистрации OBS.
+	struct Hotkey {
+		// name — постоянный ключ OBS, по которому профиль хранит назначения.
+		QByteArray name;
+		// receiver получает отложенные нажатия и живёт до removeHotkeys.
+		QObject *receiver = nullptr;
+		// action вызывает команду плагина в потоке receiver.
+		std::function<void()> action;
+		// id нужен для загрузки назначений и снятия регистрации; до успеха он недействителен.
+		obs_hotkey_id id = OBS_INVALID_HOTKEY_ID;
+	};
+	// При нажатии копирует действие из cookie в очередь Qt, чтобы не запускать UI внутри libobs.
+	static void onHotkey(void *cookie, obs_hotkey_id id, obs_hotkey_t *key, bool pressed) noexcept;
+
+	// hotkeys_ владеет записями по стабильным адресам, которые libobs заимствует как cookie.
+	std::vector<std::unique_ptr<Hotkey>> hotkeys_;
+
 	// Преобразует поддерживаемое событие OBS и передаёт его callback_ с cookie_.
 	static void onEvent(obs_frontend_event event, void *cookie) noexcept;
 	// Увеличивает поколение видео адаптера cookie после сигнала video_reset; data не используется.

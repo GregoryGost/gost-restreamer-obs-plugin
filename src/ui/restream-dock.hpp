@@ -3,6 +3,7 @@
 #include "text-lookup.hpp"
 #include "core/operations-state.hpp"
 
+#include <QPointer>
 #include <QWidget>
 
 #include <memory>
@@ -14,6 +15,7 @@ class QListView;
 class QComboBox;
 class QResizeEvent;
 class QToolButton;
+class QMessageBox;
 
 namespace gost {
 
@@ -46,6 +48,8 @@ public:
 		     RestreamController *restream = nullptr, ConnectionController *connection = nullptr);
 	// Освобождает локальные точки отсчёта; Qt удаляет дочерние виджеты.
 	~RestreamDock() override;
+	// Вызывает кнопку Pause, Resume или StopAll с её текущей доступностью даже при скрытом Dock.
+	void activateSessionAction(OperationAction action);
 
 signals:
 	// Просит открыть сохранённое назначение исходной строки в том же расширенном окне.
@@ -120,6 +124,8 @@ private:
 	QPushButton *pause_ = nullptr;
 	QPushButton *resume_ = nullptr;
 	QPushButton *stop_ = nullptr;
+	// stopConfirmation_ отслеживает открытый диалог завершения. Пока он открыт, новое действие с эфиром не запускается.
+	QPointer<QMessageBox> stopConfirmation_;
 	// startOutputs_ запускает показанные цели, не прерывая уже запрошенный запуск.
 	QToolButton *startOutputs_ = nullptr;
 	// stopOutputs_ останавливает только показанные выходы, сохраняя OBS и Session.

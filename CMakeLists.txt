@@ -42,6 +42,12 @@ target_sources(
     src/core/plugin-lifecycle.hpp
     src/core/settings-store.cpp
     src/core/settings-store.hpp
+    src/core/chat-controller.cpp
+    src/core/chat-controller.hpp
+    src/core/chat-feed-controller.cpp
+    src/core/chat-feed-controller.hpp
+    src/core/chat-preferences-store.cpp
+    src/core/chat-preferences-store.hpp
     src/core/log-sink.hpp
     src/core/configuration-state.hpp
     src/core/configuration-controller.cpp
@@ -72,6 +78,12 @@ target_sources(
     src/api/api-client.hpp
     src/api/event-client.cpp
     src/api/event-client.hpp
+    src/api/chat-target.cpp
+    src/api/chat-target.hpp
+    src/api/chat-dto.cpp
+    src/api/chat-dto.hpp
+    src/api/chat-event-client.cpp
+    src/api/chat-event-client.hpp
     src/api/sse-parser.cpp
     src/api/sse-parser.hpp
     src/api/network-origin.hpp
@@ -87,6 +99,10 @@ target_sources(
     src/ui/restream-dock.hpp
     src/ui/management-window.cpp
     src/ui/management-window.hpp
+    src/ui/chat-page.cpp
+    src/ui/chat-page.hpp
+    src/ui/chat-overlay-window.cpp
+    src/ui/chat-overlay-window.hpp
     src/ui/diagnostics-page.cpp
     src/ui/diagnostics-page.hpp
     src/ui/configuration-editor.cpp
@@ -109,7 +125,20 @@ target_include_directories(gost-restreamer-core PUBLIC "${CMAKE_CURRENT_SOURCE_D
 # AUTOMOC нужен QObject-классам; результат moc остаётся в каталоге сборки, не в исходных файлах.
 target_compile_features(gost-restreamer-core PUBLIC cxx_std_20)
 target_link_libraries(gost-restreamer-core PUBLIC Qt6::Core Qt6::Widgets Qt6::Network)
+# Нативное окно использует композицию Windows, DIB и защиту принадлежащего плагину HWND.
+target_link_libraries(gost-restreamer-core PRIVATE user32 gdi32 dwmapi)
 set_target_properties(gost-restreamer-core PROPERTIES AUTOMOC ON CXX_EXTENSIONS OFF)
+
+# Логотипы чата входят в DLL и в тесты отрисовки вместе с кодом ядра.
+qt6_add_resources(
+  gost-restreamer-core "gost_chat_provider_icons"
+  PREFIX "/gost-restreamer/chat"
+  BASE "src/ui/assets"
+  FILES
+    src/ui/assets/provider-youtube.png
+    src/ui/assets/provider-twitch.png
+    src/ui/assets/provider-vk-video-live.png
+)
 
 # Нативный адаптер и точки входа OBS остаются в загружаемом модуле, отдельно от тестируемого ядра.
 add_library(${CMAKE_PROJECT_NAME} MODULE)
@@ -133,11 +162,11 @@ add_dependencies(${CMAKE_PROJECT_NAME} gost-restreamer-build-version)
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/plugin-main.cpp src/obs/obs-frontend.cpp src/obs/obs-frontend.hpp)
 target_compile_features(${CMAKE_PROJECT_NAME} PRIVATE cxx_std_20)
-target_link_libraries(
+target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE gost-restreamer-core OBS::libobs OBS::obs-frontend-api Qt6::Network)
+set_target_properties(
   ${CMAKE_PROJECT_NAME}
-  PRIVATE gost-restreamer-core OBS::libobs OBS::obs-frontend-api Qt6::Network
+  PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON CXX_EXTENSIONS OFF
 )
-set_target_properties(${CMAKE_PROJECT_NAME} PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON CXX_EXTENSIONS OFF)
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
 
 include(CTest)

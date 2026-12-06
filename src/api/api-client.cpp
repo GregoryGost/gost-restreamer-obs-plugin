@@ -1,4 +1,6 @@
 #include "api/api-client.hpp"
+#include "api/chat-dto.hpp"
+#include "api/chat-target.hpp"
 #include "api/json-decoder.hpp"
 #include "api/json-encoder.hpp"
 #include "api/network-origin.hpp"
@@ -18,6 +20,7 @@
 
 #include <QElapsedTimer>
 #include <algorithm>
+#include <cstring>
 #include <type_traits>
 #include <utility>
 
@@ -108,6 +111,53 @@ private:
 	// Ошибка чтения либо попытка перемотки запрещает принять ответ как успешную загрузку.
 	bool failed_ = false;
 };
+/** Передаёт даже пустое тело Chat POST через неперематываемый источник Qt.
+ * Qt 6.11.1 при сетевом отказе может повторить HTTP/1-запрос до заголовков ответа.
+ * Последовательное устройство с точным Content-Length и отключённой буферизацией
+ * сохраняется в запросе и запрещает такой повтор через reset().
+ */
+class ChatPostSource final : public QIODevice {
+public:
+	/** Открывает неизменяемые байты для одного прохода без буфера QIODevice. */
+	explicit ChatPostSource(QByteArray body) : body_(std::move(body))
+	{
+		QIODevice::open(QIODevice::ReadOnly | QIODevice::Unbuffered);
+	}
+	/** Сообщает Qt, что чтение может идти только вперёд. */
+	bool isSequential() const override { return true; }
+	/** Сообщает полную длину, включая ноль для Stop и Clear. */
+	qint64 size() const override { return body_.size(); }
+	/** Сообщает число байтов, ещё доступных для выдачи транспорту. */
+	qint64 bytesAvailable() const override { return size() - sent_ + QIODevice::bytesAvailable(); }
+	/** Указывает, что однократное чтение тела завершено. */
+	bool atEnd() const override { return sent_ == size(); }
+	/** Запрещает повторную позицию чтения при внутреннем повторе Qt. */
+	bool reset() override { return false; }
+	/** Запрещает перемещение позиции даже до первого чтения. */
+	bool seek(qint64) override { return false; }
+
+protected:
+	/** Копирует в сетевой буфер только следующую порцию исходного тела. */
+	qint64 readData(char *data, qint64 maxSize) override
+	{
+		// count ограничен оставшимися байтами и размером буфера транспорта.
+		const auto count = std::min(maxSize, size() - sent_);
+		if (count <= 0)
+			return 0;
+		std::memcpy(data, body_.constData() + sent_, size_t(count));
+		sent_ += count;
+		return count;
+	}
+	/** Отклоняет запись со стороны транспорта, которому доступно только чтение. */
+	qint64 writeData(const char *, qint64) override { return -1; }
+
+private:
+	// body_ хранит фиксированное тело исходного пользовательского действия.
+	const QByteArray body_;
+	// sent_ учитывает число выданных байтов без возможности возврата позиции.
+	qint64 sent_ = 0;
+};
+
 // Кодирует непрозрачный id одним сегментом пути, сохраняя разделители внутри значения.
 QString segment(const QString &id)
 {
@@ -201,6 +251,13 @@ public:
 	// finished отмечает конец транспорта, а не готовность результата: в reply ещё могут оставаться байты.
 	// scheduled означает единственное уже поставленное продолжение drain и предотвращает двойное чтение.
 	// context защищает смену выбора, serial дополнительно защищает явную отмену при том же выборе.
+	/** Включает узкие отличия Chat-запроса без изменения лимитов остальных маршрутов. */
+	struct ChatOptions {
+		// oneShot включает последовательный QIODevice даже для POST нулевой длины.
+		bool oneShot;
+		// problemCap задаёт отдельный предел отрицательного HTTP-ответа; ноль оставляет обычный cap.
+		qsizetype problemCap;
+	};
 	struct Job {
 		// Получатель ограничивает время жизни результата, но не удерживается заданием.
 		QPointer<QObject> receiver;
@@ -248,6 +305,8 @@ public:
 		RawCallback callback;
 		// Максимальный размер полного ответа в байтах.
 		qsizetype cap = 0;
+		// chat ограничивает чтение ошибки снимка и запрещает воспроизведение явных действий.
+		ChatOptions chat{false, 0};
 		// Накопленный ограниченный ответ, который никогда не пишется в журнал.
 		QByteArray body;
 		// Сетевой ответ принадлежит network; слабый указатель не продлевает его жизнь.
@@ -489,11 +548,12 @@ public:
 	// и expectedStatus задают транспортный контракт. inputValid запрещает локально неверные параметры;
 	// inputError сохраняет причину отказа. upload — открытый последовательный файл, preparationAssetId
 	// отличает Preparation202 от Receipt202, progress получает только рост отправленных байтов.
+	// chat отдельно ограничивает ошибку снимка и запрещает воспроизведение команд Qt.
 	void raw(QString path, QUrlQuery query, QObject *receiver, RawCallback callback, qsizetype cap,
 		 QNetworkAccessManager::Operation method = QNetworkAccessManager::GetOperation,
 		 QByteArray requestBody = {}, int expectedStatus = 200, bool inputValid = true,
 		 std::optional<Error> inputError = std::nullopt, std::shared_ptr<UploadSource> upload = {},
-		 QString preparationAssetId = {}, UploadProgressCallback progress = {})
+		 QString preparationAssetId = {}, UploadProgressCallback progress = {}, ChatOptions chat = {false, 0})
 	{
 		if (stopped || !receiver)
 			return;
@@ -522,6 +582,7 @@ public:
 		}
 		job->callback = std::move(callback);
 		job->cap = cap;
+		job->chat = chat;
 		if (!job->inputValid || origin.isEmpty() || limits.maxActiveRequests <= 0 || limits.readBytes <= 0 ||
 		    cap <= 0) {
 			job->upload.reset();
@@ -616,9 +677,17 @@ public:
 				request.setHeader(QNetworkRequest::ContentTypeHeader,
 						  QStringLiteral("application/json"));
 			}
+			// chatSource удерживает одноразовое тело до удаления reply, включая тело нулевой длины.
+			std::unique_ptr<ChatPostSource> chatSource;
+			if (job->chat.oneShot) {
+				chatSource = std::make_unique<ChatPostSource>(std::move(job->requestBody));
+				request.setHeader(QNetworkRequest::ContentLengthHeader, chatSource->size());
+				request.setAttribute(QNetworkRequest::DoNotBufferUploadDataAttribute, true);
+			}
 			// reply принадлежит network; последовательный источник не допускает перемотку для повторной передачи.
 			job->elapsed.start();
-			auto *reply = job->upload ? network.put(request, job->upload.get())
+			auto *reply = chatSource    ? network.post(request, chatSource.get())
+				      : job->upload ? network.put(request, job->upload.get())
 				      : job->method == QNetworkAccessManager::PutOperation
 					      ? network.put(request, job->requestBody)
 				      : job->method == QNetworkAccessManager::PostOperation
@@ -629,6 +698,11 @@ public:
 				      : job->method == QNetworkAccessManager::DeleteOperation
 					      ? network.deleteResource(request)
 					      : network.get(request);
+			if (chatSource) {
+				// Ответ владеет источником до уничтожения, даже если соответствующий Job уже отозван.
+				chatSource->setParent(reply);
+				chatSource.release();
+			}
 			job->reply = reply;
 			active.insert(reply, job);
 			reply->setReadBufferSize(limits.readBytes);
@@ -696,16 +770,26 @@ public:
 			complete(job, Result<QByteArray>::failure(makeError(ErrorKind::Cancelled)), true);
 			return;
 		}
-		// room — остаток разрешённого полного тела; bytes содержит следующую ограниченную порцию.
-		const auto room = job->cap - job->body.size();
+		// status выбирает меньший предел отрицательного ответа чата ещё до его разбора.
+		const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+		// problemBody включает особый предел только при полученном HTTP-отказе Chat API.
+		const bool problemBody = status >= 400 && job->chat.problemCap > 0;
+		// cap задаёт бюджет данного статуса, room — оставшиеся разрешённые байты, bytes — очередную порцию.
+		const auto cap = problemBody ? job->chat.problemCap : job->cap;
+		const auto room = std::max(qsizetype(0), cap - job->body.size());
 		// Дополнительный байт позволяет обнаружить превышение, не выдавая усечённый ответ как полный.
 		const auto bytes = reply->read(std::min(limits.readBytes, room + 1));
 		if (!bytes.isEmpty()) {
 			job->body.append(bytes);
 			job->idle->start(job->idleMs);
 		}
-		if (job->body.size() > job->cap) {
-			complete(job, Result<QByteArray>::failure(makeError(ErrorKind::Limit)), true);
+		if (job->body.size() > cap) {
+			if (problemBody)
+				job->body.truncate(cap);
+			complete(job,
+				 Result<QByteArray>::failure(makeError(problemBody ? ErrorKind::Http : ErrorKind::Limit,
+								       problemBody ? status : 0)),
+				 true);
 			return;
 		}
 		if (reply->bytesAvailable() > 0) {
@@ -722,8 +806,7 @@ public:
 		}
 		if (!job->finished)
 			return;
-		// status — HTTP-результат; media — MIME без параметров, проверяемый независимо от ошибки Qt.
-		const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+		// media — MIME без параметров, проверяемый независимо от ошибки Qt.
 		const auto media = reply->header(QNetworkRequest::ContentTypeHeader)
 					   .toString()
 					   .section(QLatin1Char(';'), 0, 0)
@@ -1074,6 +1157,55 @@ void APIClient::setHttpTimeoutMs(int timeoutMs)
 void APIClient::setDiagnosticCallback(DiagnosticCallback callback)
 {
 	impl_->diagnosticCallback = std::move(callback);
+}
+
+/** Передаёт только сырой снимок Chat Stream, сохраняя проверку MIME, срока и размера в raw. */
+void APIClient::getChatSnapshot(QString streamId, QObject *receiver, Callback<QByteArray> callback)
+{
+	impl_->raw(ChatTarget::apiPath(streamId, QLatin1String("snapshot")), {}, receiver,
+		   // Обработчик передаёт владение телом потребителю после проверки транспорта.
+		   [callback = std::move(callback)](RequestContext context, Result<QByteArray> result, HttpDiagnostic,
+						    const std::shared_ptr<Impl::Job> &) {
+			   callback(context, std::move(result));
+		   },
+		   chatSnapshotBytes, QNetworkAccessManager::GetOperation, {}, 200, ChatTarget::validStreamId(streamId),
+		   std::nullopt, {}, {}, {}, {false, chatProblemBytes});
+}
+
+/** Выбирает точный контракт одного POST. Отсутствие успеха после отправки не запускает повтор. */
+void APIClient::postChat(QString streamId, ChatMutation action, QObject *receiver, Callback<Empty> callback)
+{
+	// resource отделяет точные маршруты действий. expectedStatus и body фиксируют их транспортный контракт.
+	QLatin1StringView resource("clear");
+	int expectedStatus = 204;
+	QByteArray body;
+	if (action == ChatMutation::StartTest) {
+		resource = QLatin1String("test/start");
+		expectedStatus = 200;
+		body = QByteArrayLiteral("{\"interval_ms\":1000}");
+	} else if (action == ChatMutation::StopTest) {
+		resource = QLatin1String("test/stop");
+	}
+	impl_->raw(ChatTarget::apiPath(streamId, resource), {}, receiver,
+		   // Обработчик проверяет подтверждённый интервал Start; остальные действия требуют пустой 204 в raw.
+		   [callback = std::move(callback), action](RequestContext context, Result<QByteArray> result,
+							    HttpDiagnostic diagnostic,
+							    const std::shared_ptr<Impl::Job> &) {
+			   if (!result) {
+				   callback(context, Result<Empty>::failure(std::move(*result.error)));
+				   return;
+			   }
+			   if (action == ChatMutation::StartTest && !decodeChatTestStarted(*result.value)) {
+				   // error сохраняет факт отправки, поскольку успешный статус не подтверждает корректность ответа.
+				   auto error = makeError(ErrorKind::Contract, diagnostic.status);
+				   error.requestSent = true;
+				   callback(context, Result<Empty>::failure(std::move(error)));
+				   return;
+			   }
+			   callback(context, Result<Empty>::success({}));
+		   },
+		   chatProblemBytes, QNetworkAccessManager::PostOperation, std::move(body), expectedStatus,
+		   ChatTarget::validStreamId(streamId), std::nullopt, {}, {}, {}, {true, chatProblemBytes});
 }
 
 // Создаёт Stream; request проверяется до передачи транспорту, receiver ограничивает callback.

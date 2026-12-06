@@ -196,8 +196,8 @@ bool integerMagnitude(const QByteArray &text, int places, quint64 limit, quint64
 /** Читает один ограниченный документ; рекурсия допускается только до maxDepth. */
 class Parser {
 public:
-	/** Заимствует неизменяемое тело на время синхронного разбора. */
-	explicit Parser(const QByteArray &bytes) : bytes_(bytes) {}
+	/** Заимствует тело на время разбора и проверяет необязательный сигнал отмены между токенами. */
+	Parser(const QByteArray &bytes, std::stop_token stop) : bytes_(bytes), stop_(std::move(stop)) {}
 	/** Публикует дерево только после последнего токена и разрешённых пробелов. */
 	bool parse(JsonValue &value)
 	{
@@ -206,7 +206,7 @@ public:
 		if (!read(parsed, 0))
 			return false;
 		space();
-		if (position_ != bytes_.size())
+		if (position_ != bytes_.size() || stop_.stop_requested())
 			return false;
 		value = std::move(parsed);
 		return true;
@@ -217,14 +217,19 @@ private:
 	void space()
 	{
 		while (position_ < bytes_.size() && (bytes_[position_] == ' ' || bytes_[position_] == '\t' ||
-						     bytes_[position_] == '\r' || bytes_[position_] == '\n'))
+						     bytes_[position_] == '\r' || bytes_[position_] == '\n')) {
+			if (scanCancelled())
+				return;
 			++position_;
+		}
 	}
+	/** Проверяет отмену через ограниченные интервалы при проходе длинного токена. */
+	bool scanCancelled() const noexcept { return (position_ % 1024 == 0) && stop_.stop_requested(); }
 	/** Потребляет ожидаемый символ после пробелов. */
 	bool take(char expected)
 	{
 		space();
-		if (position_ >= bytes_.size() || bytes_[position_] != expected)
+		if (stop_.stop_requested() || position_ >= bytes_.size() || bytes_[position_] != expected)
 			return false;
 		++position_;
 		return true;
@@ -238,6 +243,8 @@ private:
 		const auto start = position_ - 1;
 		bool escaped = false;
 		while (position_ < bytes_.size()) {
+			if (scanCancelled())
+				return false;
 			// c является следующим байтом строки, включая закрывающую кавычку.
 			const char c = bytes_[position_++];
 			if (!escaped && c == '"') {
@@ -266,7 +273,7 @@ private:
 	/** Читает типизированное значение, ограничивая глубину и суммарное число узлов. */
 	bool read(JsonValue &value, int depth)
 	{
-		if (depth > maxDepth || ++values_ > maxValues)
+		if (stop_.stop_requested() || depth > maxDepth || ++values_ > maxValues)
 			return false;
 		space();
 		if (position_ == bytes_.size())
@@ -323,8 +330,11 @@ private:
 		const auto start = position_;
 		while (position_ < bytes_.size() && bytes_[position_] != ',' && bytes_[position_] != ']' &&
 		       bytes_[position_] != '}' && bytes_[position_] != ' ' && bytes_[position_] != '\t' &&
-		       bytes_[position_] != '\r' && bytes_[position_] != '\n')
+		       bytes_[position_] != '\r' && bytes_[position_] != '\n') {
+			if (scanCancelled())
+				return false;
 			++position_;
+		}
 		// token является целым литералом либо числовой лексемой.
 		const auto token = bytes_.mid(start, position_ - start);
 		if (token == "null")
@@ -340,6 +350,8 @@ private:
 	}
 	// bytes_ заимствуется только пока parseJson держит исходное тело.
 	const QByteArray &bytes_;
+	// stop_ запрашивает досрочный выход без публикации частичного дерева.
+	std::stop_token stop_;
 	// position_ указывает первый ещё не обработанный байт.
 	qsizetype position_ = 0;
 	// values_ ограничивает число созданных значений, включая контейнеры.
@@ -458,11 +470,11 @@ bool JsonValue::toScaledInteger(int places, qint64 &value) const
 	return true;
 }
 /** Проверяет размер и UTF-8 тела, затем разбирает один полный ограниченный документ. */
-bool parseJson(const QByteArray &bytes, JsonValue &value)
+bool parseJson(const QByteArray &bytes, JsonValue &value, std::stop_token stop)
 {
-	if (bytes.size() > maxDocumentBytes || !bytes.isValidUtf8())
+	if (stop.stop_requested() || bytes.size() > maxDocumentBytes || !bytes.isValidUtf8())
 		return false;
-	return Parser(bytes).parse(value);
+	return Parser(bytes, std::move(stop)).parse(value);
 }
 /** Возвращает одно ограниченное JSON-тело либо пустой результат при неподходящем дереве. */
 QByteArray serializeJson(const JsonValue &value)

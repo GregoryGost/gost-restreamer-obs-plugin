@@ -1,0 +1,17 @@
+{
+  "repository": "https://github.com/GregoryGost/gost-restreamer",
+  "contract_source_commit": "a3b4ed027d5d07a5343a80ae107bccfb8a24d16b",
+  "contract_sources": {
+    "internal/chatwire/dto.go": "4bb68f8c9005205fcced406ed246a54e09e1ddb7",
+    "internal/chatwire/frame.go": "b1d3e41cd3b4820fc6de101afa2af77ec33359fa",
+    "internal/api/chat_test_feed_acceptance_test.go": "de6d73bf454b1e415ce2c4d84447c512f3428411",
+    "internal/api/chat_stream_events.go": "9dda3344872e9328d0f0c7294ded7498d92b5345"
+  },
+  "fixture": "tests/fixtures/chat-wire.hpp",
+  "fixture_kind": "Синтетические JSON и SSE подготовлены по закреплённым исходникам. Идентификаторы, сообщения и непрозрачные курсоры заданы локально.",
+  "deployment_openapi_route": "/api/v1/openapi.json",
+  "deployment_openapi_sha256": "84B3468DB807432935369DAE499B2BE6ADDF7DF444FE66D544F9DCF15194C7DC",
+  "deployment_openapi_size_bytes": 212916,
+  "deployment_evidence": "Хеш схемы получен при проверке архитектуры. Фактическая установленная сборка backend не подтверждена.",
+  "binary_hash_verified": false
+}

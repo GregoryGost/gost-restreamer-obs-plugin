@@ -4,7 +4,8 @@
 .DESCRIPTION
 Запускается вспомогательным процессом в интерактивном Windows-сеансе. До действий проверяет PID, путь,
 время старта и принадлежность HWND/AutomationElement. Выполняет действия только над этим экземпляром:
-показывает/перемещает Dock, открывает окно, проверяет навигацию, повторное открытие и минимизацию.
+показывает/перемещает Dock, проверяет пункт оверлея и его оконную защиту, открывает окно управления
+и проверяет навигацию, повторное открытие и минимизацию.
 Идентичность загруженной DLL и Qt проверяется по модулям процесса, не по наличию файлов рядом.
 Выдаёт JSON результата, а при отказе — ограниченную диагностику собственных окон и throw.
 .PARAMETER ObsProcessId
@@ -31,7 +32,8 @@ param(
     [ValidateSet('ru-RU', 'en-US')][string] $Locale,
     [ValidateRange(1, 2)][int] $Launch = 1,
     [int] $ExpectedDockLeft = 0,
-    [int] $ExpectedDockTop = 0
+    [int] $ExpectedDockTop = 0,
+    [switch] $VerifyBroadcastHotkeys
 )
 
 Set-StrictMode -Version Latest
@@ -53,6 +55,14 @@ public static class ObsWindowInspection {
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr window, uint command);
     [DllImport("user32.dll", ExactSpelling=true)] public static extern bool PostMessageW(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+    // Point содержит координаты Windows в пикселях. ScreenToClient переводит их в систему окна.
+    [StructLayout(LayoutKind.Sequential)] public struct Point {
+        // X и Y представляют горизонталь и вертикаль соответственно.
+        public int X;
+        public int Y;
+    }
+    // Преобразует координаты point для адресованного щелчка по дочернему элементу Qt.
+    [DllImport("user32.dll")] public static extern bool ScreenToClient(IntPtr window, ref Point point);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rectangle rectangle);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
@@ -62,6 +72,8 @@ public static class ObsWindowInspection {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr deviceContext, uint flags);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)] public static extern int GetClassNameW(IntPtr window, StringBuilder name, int count);
+    [DllImport("user32.dll")] public static extern bool GetWindowDisplayAffinity(IntPtr window, out uint affinity);
 }
 '@
 Add-Type -TypeDefinition $nativeSource
@@ -118,8 +130,10 @@ function Assert-OwnedElement {
     Assert-OwnedProcess
     $elementProcessId = $Element.Current.ProcessId
     if ($elementProcessId -ne $ObsProcessId) {
-        [pscustomobject]@{ Check = 'ObsUiOwnership'; ActualPID = $elementProcessId; ExpectedPID = $ObsProcessId
+        # diagnostic остаётся в stderr, чтобы конвейеры поиска возвращали только UIA-объекты.
+        $diagnostic = [pscustomobject]@{ Check = 'ObsUiOwnership'; ActualPID = $elementProcessId; ExpectedPID = $ObsProcessId
             CallerScriptLineNumber = $MyInvocation.ScriptLineNumber } | ConvertTo-Json -Compress
+        [Console]::Error.WriteLine($diagnostic)
         throw 'Элемент интерфейса не принадлежит тестовому процессу OBS.'
     }
 }
@@ -131,11 +145,11 @@ $dockMenuExpandState = $null
 # toolsMenuNames задаёт штатные имена меню OBS с отображаемой мнемоникой и без неё.
 $toolsMenuNames = if ($russian) { @('Сервис (T)', 'Сервис') } else { @('Tools') }
 $title = if ($russian) { 'GOST Restreamer — Управление и настройки' } else { 'GOST Restreamer — Management and settings' }
-# pages задаёт независимый порядок восьми разделов, включая самостоятельные группы и профили.
+# pages задаёт независимый порядок девяти разделов, включая «Чаты».
 $pages = if ($russian) {
-    @('Потоки', 'Выходы', 'Группы кодирования', 'Профили', 'Заглушки', 'Диагностика', 'Настройки', 'Расширенные')
+    @('Потоки', 'Выходы', 'Группы кодирования', 'Профили', 'Заглушки', 'Диагностика', 'Чаты', 'Настройки', 'Расширенные')
 } else {
-    @('Streams', 'Outputs', 'Encoding groups', 'Profiles', 'Fallback', 'Diagnostics', 'Settings', 'Advanced')
+    @('Streams', 'Outputs', 'Encoding groups', 'Profiles', 'Fallback', 'Diagnostics', 'Chats', 'Settings', 'Advanced')
 }
 $processCondition = [System.Windows.Automation.PropertyCondition]::new(
     [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $ObsProcessId)
@@ -155,8 +169,10 @@ function Get-ManagementWindows {
         Assert-OwnedElement $root
         $candidates = @($root) + @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $processCondition))
         foreach ($candidate in $candidates) {
-            Assert-OwnedElement $candidate
-            if ($candidate.Current.Name.StartsWith('GOST Restreamer — ', [StringComparison]::Ordinal)) {
+            # Свойства размонтируемых элементов могут временно смениться сразу после закрытия меню.
+            if ($candidate.Current.ProcessId -eq $ObsProcessId -and
+                $candidate.Current.Name.StartsWith('GOST Restreamer — ', [StringComparison]::Ordinal)) {
+                Assert-OwnedElement $candidate
                 $identity = $candidate.GetRuntimeId() -join ':'
                 if (-not $seen.ContainsKey($identity)) {
                     $seen[$identity] = $true
@@ -481,7 +497,7 @@ function Prepare-OwnedMainForeground {
     if ($ownerProcess -eq $ObsProcessId) { $null = [ObsWindowInspection]::GetWindowText($window, $nativeTitle, $nativeTitle.Capacity) }
     if ($ownerProcess -ne $ObsProcessId -or $main.Current.ClassName -cne 'OBSBasic' -or
         $main.Current.NativeWindowHandle -ne $MainWindowHandle -or
-        -not $nativeTitle.ToString().StartsWith('OBS 33.0.1 - ', [StringComparison]::Ordinal)) {
+        -not $nativeTitle.ToString().StartsWith('OBS 33.0.3 - ', [StringComparison]::Ordinal)) {
         throw 'Не подтверждено собственное главное окно для подготовки проверки активации.'
     }
     Assert-OwnedProcess
@@ -499,6 +515,81 @@ function Prepare-OwnedMainForeground {
         Start-Sleep -Milliseconds 50
     } while ([DateTime]::UtcNow -lt $deadline)
     return [pscustomobject]@{ Requested = $requested; Verified = $false }
+}
+
+function Get-VisibleOwnedChatOverlays {
+    # Отбирает только видимый нативный оверлей подтверждённого OBS по имени его класса.
+    Assert-OwnedProcess
+    # overlays содержит HWND собственного экземпляра. visitor добавляет подходящие окна без действий над ними.
+    $overlays = [Collections.Generic.List[long]]::new()
+    $visitor = [ObsWindowInspection+WindowVisitor] {
+        param([IntPtr] $window, [IntPtr] $parameter)
+        # owner отличает принадлежащее тесту окно от оверлеев других процессов.
+        $owner = [uint32]0
+        $null = [ObsWindowInspection]::GetWindowThreadProcessId($window, [ref]$owner)
+        if ($owner -eq $ObsProcessId -and [ObsWindowInspection]::IsWindowVisible($window)) {
+            # className содержит точное Win32-имя окна независимо от локали OBS.
+            $className = [Text.StringBuilder]::new(256)
+            $null = [ObsWindowInspection]::GetClassNameW($window, $className, $className.Capacity)
+            if ($className.ToString() -ceq 'GOSTRestreamerChatOverlay') { $overlays.Add($window.ToInt64()) }
+        }
+        return $true
+    }
+    $null = [ObsWindowInspection]::EnumWindows($visitor, [IntPtr]::Zero)
+    $overlays.ToArray()
+}
+
+function Test-OwnedChatOverlayMenu {
+    # Проверяет показ и скрытие независимого оверлея при закрытом окне управления. Main должен быть в foreground.
+    # initialForeground подтверждает принадлежность и готовность главного окна до действий меню.
+    $initialForeground = Prepare-OwnedMainForeground -ObservationSeconds 20
+    if (-not $initialForeground.Verified) { throw 'Не удалось подготовить собственное меню оверлея.' }
+    if ([ObsWindowInspection]::GetDpiForWindow([IntPtr]::new($MainWindowHandle)) -ne 96) {
+        throw 'Для проверки оверлея требуется масштаб Windows 100 %.'
+    }
+    if (@(Get-VisibleOwnedChatOverlays).Count -ne 0) { throw 'Оверлей виден сразу после запуска.' }
+    # menuNames и overlayName задают штатный пункт OBS и локализованное действие плагина.
+    $menuNames = if ($russian) { @('Док-панели (D)', 'Док-панели') } else { @('Docks') }
+    $overlayName = if ($russian) { 'Оверлей чата' } else { 'Chat overlay' }
+    # menuItem ограничивает поиск UIA пунктами меню. overlayItem дополнительно проверяет имя.
+    $menuItem = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::MenuItem)
+    $overlayItem = [System.Windows.Automation.AndCondition]::new($menuItem,
+        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $overlayName))
+    # menus содержит единственное верхнее меню «Док-панели» собственного OBS.
+    $menus = @($main.FindAll([System.Windows.Automation.TreeScope]::Descendants, $menuItem) |
+        Where-Object { $_.Current.Name -cin $menuNames })
+    if ($menus.Count -ne 1) { throw 'Не подтверждено штатное меню «Док-панели».' }
+    Assert-OwnedElement $menus[0]
+    # expand представляет раскрытие штатного меню, invoke на его действии зависит от открытия меню.
+    $expand = $menus[0].GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+    # visible задаёт ожидаемую видимость сначала после показа, затем после скрытия.
+    foreach ($visible in @($true, $false)) {
+        Assert-OwnedElement $menus[0]
+        $expand.Expand()
+        Wait-Condition {
+            @($menus[0].FindAll([System.Windows.Automation.TreeScope]::Descendants, $overlayItem)).Count -eq 1
+        } 'Пункт «Оверлей чата» отсутствует в штатном меню.'
+        # overlayAction принадлежит верхнему меню и адресуется только по подтверждённому UIA PID.
+        $overlayAction = @($menus[0].FindAll([System.Windows.Automation.TreeScope]::Descendants, $overlayItem))[0]
+        Assert-OwnedElement $overlayAction
+        $overlayAction.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Wait-Condition { @(Get-VisibleOwnedChatOverlays).Count -eq [int]$visible } 'Видимость оверлея не изменилась.'
+        if ($visible) {
+            # overlay связывает свойства защиты и масштаба с точным видимым окном теста.
+            $overlay = [IntPtr]::new([long](@(Get-VisibleOwnedChatOverlays)[0]))
+            # owner повторно подтверждает PID перед чтением свойств. affinity получает флаг защиты окна.
+            $owner = [uint32]0
+            $affinity = [uint32]0
+            $null = [ObsWindowInspection]::GetWindowThreadProcessId($overlay, [ref]$owner)
+            if ($owner -ne $ObsProcessId -or [ObsWindowInspection]::GetDpiForWindow($overlay) -ne 96 -or
+                -not [ObsWindowInspection]::GetWindowDisplayAffinity($overlay, [ref]$affinity) -or $affinity -ne 0x11) {
+                throw 'Свойства видимого оверлея не подтверждают WDA_EXCLUDEFROMCAPTURE при масштабе 100 %.'
+            }
+            if ([ObsWindowInspection]::GetForegroundWindow() -eq $overlay) { throw 'Оверлей перехватил фокус.' }
+        }
+    }
+    return [pscustomobject]@{ ShowHideVerified = $true; Affinity = $affinity; Dpi = 96 }
 }
 
 $foregroundBeforeDock = Prepare-OwnedMainForeground -ObservationSeconds 20
@@ -547,6 +638,8 @@ if ($Launch -eq 1) {
 Assert-DockObservations
 $dockScreenshot = Save-OwnedDockImage
 if (@(Get-ManagementWindows).Count -ne 0) { throw 'Расширенное окно создано до выбора пункта меню Сервис.' }
+# chatOverlay фиксирует нативные свойства при показе и скрытии до открытия окна управления.
+$chatOverlay = Test-OwnedChatOverlayMenu
 # foregroundBeforeInitialToolsMenu сохраняет проверенное предусловие первого открытия из меню.
 $foregroundBeforeInitialToolsMenu = Invoke-ToolsMenuManagement
 Wait-Condition { @(Get-VisibleManagementWindows).Count -eq 1 } 'Расширенное окно не открылось.'
@@ -678,6 +771,194 @@ if (@(Get-VisibleManagementWindows).Count -ne 1 -or $nativeManagement.Count -ne 
 }
 Assert-DockObservations
 
+# Находит видимое нативное окно настроек по точному заголовку и PID тестового экземпляра.
+function Get-OwnedSettingsHandles {
+    param([string] $Title)
+    Assert-OwnedProcess
+    # handles накапливает совпадения, visitor проверяет каждое окно до чтения заголовка.
+    $handles = [Collections.Generic.List[long]]::new()
+    $visitor = [ObsWindowInspection+WindowVisitor] {
+        param([IntPtr] $window, [IntPtr] $parameter)
+        # window принадлежит перечислению Win32, owner получает его PID. text нужен только для собственных окон.
+        $owner = [uint32]0
+        $null = [ObsWindowInspection]::GetWindowThreadProcessId($window, [ref]$owner)
+        if ($owner -eq $ObsProcessId -and [ObsWindowInspection]::IsWindowVisible($window)) {
+            $text = [Text.StringBuilder]::new(1024)
+            $null = [ObsWindowInspection]::GetWindowText($window, $text, $text.Capacity)
+            if ($text.ToString() -ceq $Title) { $handles.Add($window.ToInt64()) }
+        }
+        return $true
+    }
+    $null = [ObsWindowInspection]::EnumWindows($visitor, [IntPtr]::Zero)
+    $handles.ToArray()
+}
+
+# Переключает принадлежащий тесту экземпляр OBS на названный профиль через штатное меню.
+function Select-OwnedBroadcastProfile {
+    param([ValidateSet('Isolated', 'HotkeyCheck')][string] $ProfileName)
+    if (-not (Prepare-OwnedMainForeground).Verified) { throw 'Не удалось подготовить собственное меню профилей.' }
+    # profileMenuNames содержит варианты локализованного пункта с отображаемой мнемоникой.
+    $profileMenuNames = if ($russian) { @('Профиль (P)', 'Профиль') } else { @('Profile') }
+    # menuCondition ограничивает поиск пунктами меню собственного окна.
+    $menuCondition = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::MenuItem)
+    # profileMenus содержит видимый пункт верхнего меню, через который меняется текущий профиль OBS.
+    $profileMenus = @($main.FindAll([System.Windows.Automation.TreeScope]::Descendants, $menuCondition) |
+        Where-Object { $_.Current.Name -cin $profileMenuNames -and -not $_.Current.IsOffscreen })
+    if ($profileMenus.Count -ne 1) { throw 'Не найдено единственное штатное меню профилей OBS.' }
+    Assert-OwnedElement $profileMenus[0]
+    $profileMenus[0].GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    # nameCondition выбирает точную тестовую запись в открытом меню профилей.
+    $nameCondition = [System.Windows.Automation.AndCondition]::new($menuCondition,
+        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $ProfileName))
+    Wait-Condition {
+        @($profileMenus[0].FindAll([System.Windows.Automation.TreeScope]::Descendants, $nameCondition)).Count -eq 1
+    } ('В меню OBS не найден профиль ' + $ProfileName)
+    # profileEntry принадлежит собственному меню. После его вызова заголовок OBS подтверждает смену.
+    $profileEntry = $profileMenus[0].FindFirst([System.Windows.Automation.TreeScope]::Descendants, $nameCondition)
+    Assert-OwnedElement $profileEntry
+    $profileEntry.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Wait-Condition { $main.Current.Name.Contains(': ' + $ProfileName + ' - ') } ('OBS не переключился на профиль ' + $ProfileName)
+}
+
+# Назначает или удаляет клавиши в основном сценарии, либо читает комбинации проверяемого профиля.
+function Test-OwnedBroadcastHotkeys {
+    param([ValidateSet('Standard', 'Empty', 'Saved')][string] $AssignmentCheck = 'Standard')
+    Assert-OwnedElement $main
+    if ([ObsWindowInspection]::GetDpiForWindow([IntPtr]::new($MainWindowHandle)) -ne 96) {
+        throw 'Для проверки горячих клавиш требуется масштаб Windows 100 %.'
+    }
+    # buttonCondition и settingsName ограничивают поиск штатной кнопкой настроек конкретной локали.
+    $buttonCondition = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+    $settingsName = if ($russian) { 'Настройки' } else { 'Settings' }
+    # settingsButtons содержит доступную кнопку главного окна с точным названием.
+    $settingsButtons = @($main.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttonCondition) |
+        Where-Object { $_.Current.Name -ceq $settingsName -and -not $_.Current.IsOffscreen })
+    if ($settingsButtons.Count -ne 1) { throw 'Не найдена единственная кнопка настроек OBS.' }
+    Assert-OwnedElement $settingsButtons[0]
+    $settingsButtons[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Wait-Condition { @(Get-OwnedSettingsHandles $settingsName).Count -eq 1 } 'OBS не открыл диалог настроек.'
+    # dialogHwnd и dialog связывают проверенное нативное окно с собственным элементом UIA.
+    $dialogHwnd = [IntPtr]::new(@(Get-OwnedSettingsHandles $settingsName)[0])
+    $dialog = [System.Windows.Automation.AutomationElement]::FromHandle($dialogHwnd)
+    Assert-OwnedElement $dialog
+    # pageName и pageCondition выбирают раздел горячих клавиш в списке навигации настроек.
+    $pageName = if ($russian) { 'Горячие клавиши' } else { 'Hotkeys' }
+    $pageCondition = [System.Windows.Automation.AndCondition]::new($navigationCondition,
+        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $pageName))
+    # page — выбираемый раздел OBS, в котором должны появиться три строки плагина.
+    $page = $dialog.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $pageCondition)
+    if ($null -eq $page) { throw 'В настройках OBS отсутствует раздел горячих клавиш.' }
+    Assert-OwnedElement $page
+    # bounds содержит экранный прямоугольник строки. point переводит его центр в координаты диалога.
+    $bounds = $page.Current.BoundingRectangle
+    $point = [ObsWindowInspection+Point]::new()
+    $point.X = [int]($bounds.Left + $bounds.Width / 2)
+    $point.Y = [int]($bounds.Top + $bounds.Height / 2)
+    Assert-OwnedElement $dialog
+    if ($bounds.IsEmpty -or $page.Current.IsOffscreen -or
+        -not [ObsWindowInspection]::ScreenToClient($dialogHwnd, [ref]$point) -or
+        $point.X -lt 0 -or $point.Y -lt 0 -or $point.X -gt 32767 -or $point.Y -gt 32767) {
+        throw 'Не подтверждены координаты строки горячих клавиш в собственном диалоге.'
+    }
+    # position кодирует пиксели в LPARAM. Qt меняет страницу при щелчке по строке QListWidget.
+    $position = [IntPtr]::new($point.X -bor ($point.Y -shl 16))
+    if (-not [ObsWindowInspection]::PostMessageW($dialogHwnd, 0x0201, [IntPtr]::new(1), $position) -or
+        -not [ObsWindowInspection]::PostMessageW($dialogHwnd, 0x0202, [IntPtr]::Zero, $position)) {
+        throw 'Не удалось выбрать страницу горячих клавиш OBS.'
+    }
+    # editCondition отличает поля ввода комбинации от одноимённых подписей.
+    $editCondition = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
+    # filters находит видимые редакторы страницы. Наличие OBSHotkeyEdit подтверждает её фактическое открытие.
+    Wait-Condition {
+        @($dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants, $editCondition) |
+            Where-Object { -not $_.Current.IsOffscreen -and $_.Current.ClassName -ceq 'OBSHotkeyEdit' }).Count -gt 0
+    } 'Страница горячих клавиш OBS не показала редакторы назначений.'
+    # filters содержит только обычное видимое поле поиска по названию.
+    $filters = @($dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants, $editCondition) |
+        Where-Object { -not $_.Current.IsOffscreen -and $_.Current.ClassName -ceq 'QLineEdit' })
+    if ($filters.Count -eq 1) {
+        Assert-OwnedElement $filters[0]
+        $filters[0].GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('GOST Restreamer')
+    }
+    # captions и keys задают точные подписи и разные тестовые сочетания для трёх действий.
+    $captions = if ($russian) { @('Пауза', 'Возобновить', 'Завершить эфир') } else { @('Pause', 'Resume', 'End broadcast') }
+    $keys = @('F13', 'F14', 'F15')
+    # index связывает каждое действие только с его тестовым сочетанием.
+    for ($index = 0; $index -lt $captions.Count; ++$index) {
+        # label — полное доступное имя строки. rowCondition находит строку и отдельную подпись.
+        $label = 'GOST Restreamer — ' + $captions[$index]
+        $rowCondition = [System.Windows.Automation.PropertyCondition]::new(
+            [System.Windows.Automation.AutomationElement]::NameProperty, $label)
+        # rows исключает простой текст подписи и требует единственный контейнер поля назначения.
+        $rows = @($dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants, $rowCondition) |
+            Where-Object { $null -ne $_.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $editCondition) })
+        if ($rows.Count -ne 1) {
+            # observed показывает только классы, имена и типы элементов настроек текущего OBS.
+            $observed = @($dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants, $processCondition) |
+                Where-Object { -not $_.Current.IsOffscreen } | Select-Object -First 40 | ForEach-Object {
+                    $_.Current.ClassName + '/' + $_.Current.ControlType.ProgrammaticName + '/' + $_.Current.Name
+                })
+            throw ('В настройках не найдена единственная строка ' + $label + '. Видны: ' + ($observed -join ', '))
+        }
+        Assert-OwnedElement $rows[0]
+        # editor и value дают рабочее поле и текущее значение, которое показывает OBS.
+        $editor = $rows[0].FindFirst([System.Windows.Automation.TreeScope]::Descendants, $editCondition)
+        Assert-OwnedElement $editor
+        $value = $editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        if ($AssignmentCheck -eq 'Empty') {
+            if ($value.Current.Value -ne '') { throw ('В другом профиле осталась комбинация: ' + $label) }
+        } elseif ($AssignmentCheck -eq 'Saved') {
+            if ($value.Current.Value -cne $keys[$index]) { throw ('При возврате профиля потерялась комбинация: ' + $label) }
+        } elseif ($Launch -eq 1) {
+            if ($value.Current.Value -ne '') { throw ('Действию назначена клавиша по умолчанию: ' + $label) }
+            $editor.SetFocus()
+            Wait-Condition { $editor.Current.HasKeyboardFocus } ('Поле не получило фокус: ' + $label)
+            # owner сверяет HWND перед отправкой сообщения, virtualKey соответствует F13, F14 или F15.
+            $owner = [uint32]0
+            $null = [ObsWindowInspection]::GetWindowThreadProcessId($dialogHwnd, [ref]$owner)
+            Assert-OwnedElement $dialog
+            $virtualKey = [IntPtr]::new(0x7C + $index)
+            if ($owner -ne $ObsProcessId -or
+                -not [ObsWindowInspection]::PostMessageW($dialogHwnd, 0x0100, $virtualKey, [IntPtr]::new(1)) -or
+                -not [ObsWindowInspection]::PostMessageW($dialogHwnd, 0x0101, $virtualKey, [IntPtr]::new(3221225473L))) {
+                throw ('Не удалось адресовать ввод полю настроек: ' + $label)
+            }
+            Wait-Condition { $value.Current.Value -ceq $keys[$index] } ('OBS не принял комбинацию: ' + $label)
+        } else {
+            if ($value.Current.Value -cne $keys[$index]) { throw ('Назначение не восстановилось: ' + $label) }
+            # rowButtons соответствует порядку OBSHotkeyWidget: восстановить, очистить, добавить, удалить строку.
+            $rowButtons = @($rows[0].FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttonCondition))
+            if ($rowButtons.Count -ne 4 -or -not $rowButtons[1].Current.IsEnabled) {
+                throw ('Не подтверждена кнопка очистки единственной комбинации: ' + $label)
+            }
+            Assert-OwnedElement $rowButtons[1]
+            $rowButtons[1].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Wait-Condition { $value.Current.Value -eq '' } ('Комбинация не очистилась: ' + $label)
+        }
+    }
+    # acceptButtons содержит единственную кнопку, которой OBS сохраняет изменения в текущем профиле.
+    $acceptButtons = @($dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttonCondition) |
+        Where-Object { $_.Current.Name -cin @('OK', 'ОК') -and -not $_.Current.IsOffscreen })
+    if ($acceptButtons.Count -ne 1) { throw 'Не найдена кнопка подтверждения настроек OBS.' }
+    Assert-OwnedElement $acceptButtons[0]
+    $acceptButtons[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Wait-Condition { @(Get-OwnedSettingsHandles $settingsName).Count -eq 0 } 'OBS не закрыл сохранённые настройки.'
+    [pscustomobject]@{ Listed = 3; Assigned = ($Launch -eq 1); RestoredAndCleared = ($Launch -eq 2) }
+}
+
+# broadcastHotkeys содержит результат проверки сочетаний в собственном OBS, включая переключение профилей.
+$broadcastHotkeys = if ($VerifyBroadcastHotkeys) { Test-OwnedBroadcastHotkeys }
+if ($VerifyBroadcastHotkeys -and $Launch -eq 1) {
+    Select-OwnedBroadcastProfile HotkeyCheck
+    $null = Test-OwnedBroadcastHotkeys -AssignmentCheck Empty
+    Select-OwnedBroadcastProfile Isolated
+    $null = Test-OwnedBroadcastHotkeys -AssignmentCheck Saved
+    $broadcastHotkeys | Add-Member -NotePropertyName ProfilesVerified -NotePropertyValue $true
+}
+
 $owned = [Diagnostics.Process]::GetProcessById($ObsProcessId)
 # Файловые версии/пути берутся из реально загруженных модулей. Итоговые Activation* поля отдельно
 # сообщают подготовку и наблюдение фокуса: успешный остальной сценарий не доказывает активацию автоматически.
@@ -713,6 +994,8 @@ try {
         Launch = $Launch; DockVisibilityRestored = ($Launch -eq 2); DockPositionVerified = ($Launch -eq 2)
         DockLeft = $dockPosition.Left; DockTop = $dockPosition.Top; DockStreamAndIdleVerified = $true
         DockScreenshot = $dockScreenshot
+        ChatOverlay = $chatOverlay
+        BroadcastHotkeys = $broadcastHotkeys
         Pages = $pages.Count; ToolsMenuReuse = $true; DockSettingsAbsent = $true; CloseHideReopen = $true; MinimizeRestore = $minimizeVerified
         ReopenedHandle = $reopenedHandle; NativeHandleRecreated = ($reopenedHandle -ne $managementHandle)
         SelectedSectionPreserved = $true

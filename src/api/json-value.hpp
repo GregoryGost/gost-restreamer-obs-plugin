@@ -5,6 +5,7 @@
 #include <QString>
 #include <QVector>
 #include <cstddef>
+#include <stop_token>
 #include <type_traits>
 #include <utility>
 
@@ -92,8 +93,8 @@ private:
 	Array array_;
 };
 
-/** Разбирает UTF-8 JSON с пределом 64 MiB, глубины 128 и миллиона значений; при ошибке не меняет value. */
-bool parseJson(const QByteArray &bytes, JsonValue &value);
+/** Разбирает ограниченный UTF-8 JSON. Ошибка и кооперативная отмена не меняют value. */
+bool parseJson(const QByteArray &bytes, JsonValue &value, std::stop_token stop = {});
 /** Сериализует типизированное дерево с теми же ограничениями; при ошибке возвращает пустые байты. */
 QByteArray serializeJson(const JsonValue &value);
 } // namespace gost::api
