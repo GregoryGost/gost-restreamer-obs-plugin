@@ -12,6 +12,7 @@
 #include <QEvent>
 #include <QFile>
 #include <QSet>
+#include <QSignalSpy>
 #include <QTest>
 #include <QTimer>
 #include <QUrlQuery>
@@ -236,8 +237,10 @@ private slots:
 	void rejectedSubscriptionUsesFreshSnapshots();
 	// Задаёт оба отказа подписки, запускающие восстановительное чтение снимка.
 	void explicitDisconnectCancelsRecoverySnapshot_data();
-	// Явное отключение отменяет текущий снимок и будущие повторы, исключая позднее применение.
+	// Ручное отключение прерывает незавершённый запрос снимка и прекращает повторы.
 	void explicitDisconnectCancelsRecoverySnapshot();
+	// Снимок, полученный к моменту отключения, не заменяет курсор и не открывает подписку.
+	void explicitDisconnectDiscardsReceivedRecoverySnapshot();
 	// Задаёт успешное и повторно отклонённое возобновление от восстановительного снимка.
 	void transientSubscriptionFailureResumesRecoveryAnchor_data();
 	// Временная ошибка возобновляет SSE от текущего снимка без сброса бюджета отказов.
@@ -978,9 +981,8 @@ void ConnectionControllerTest::explicitDisconnectCancelsRecoverySnapshot_data()
 
 void ConnectionControllerTest::explicitDisconnectCancelsRecoverySnapshot()
 {
-	// Восстановительный GET намеренно держится активным во время явного отключения.
-	// Позднее тело не должно заменить anchor; исчезновение сокета и полное окно следующего retry
-	// проверяют отмену как текущей сети, так и будущих шагов подключения.
+	// Сервер удерживает ответ на восстановительный GET. При отправке полного ответа сетевой поток
+	// Qt может успеть обработать его до отмены и оставить соединение открытым для повторного использования.
 	// httpStatus выбирает 400 либо 409 как причину нового снимка.
 	QFETCH(int, httpStatus);
 	// temp изолирует настройки сценария внутри workspace.
@@ -989,7 +991,7 @@ void ConnectionControllerTest::explicitDisconnectCancelsRecoverySnapshot()
 	// server обслуживает управляемые ответы только на петлевом интерфейсе.
 	HttpServer server;
 	QVERIFY(server.listen());
-	// recovery удерживает восстановительный GET, чтобы проверить его отмену и поздний ответ.
+	// recovery хранит запрос второго снимка, на который сервер не отвечает до отключения.
 	HttpServer::Request recovery;
 	// Обработчик request удерживает второй snapshot и отклоняет исходную подписку.
 	server.handler = [&](const auto &request) {
@@ -1020,29 +1022,77 @@ void ConnectionControllerTest::explicitDisconnectCancelsRecoverySnapshot()
 	QCOMPARE(state.connectionStatus(), ConnectionStatus::Reconnecting);
 	QCOMPARE(state.runtime().cursor, QStringLiteral("opaque-anchor"));
 	QCOMPARE(requestCount(server, "/api/v1/events?"), 1);
+	QCOMPARE(recovery.socket->state(), QAbstractSocket::ConnectedState);
+	// socketDisconnected фиксирует закрытие TCP-соединения со стороны клиента при отмене GET.
+	QSignalSpy socketDisconnected(recovery.socket.data(), &QTcpSocket::disconnected);
+	QVERIFY(socketDisconnected.isValid());
 	// requestsBeforeCancel сохраняет число сетевых шагов до явного отключения.
 	const auto requestsBeforeCancel = server.requests.size();
 
 	controller.disconnectFromServer();
 	QCOMPARE(state.connectionStatus(), ConnectionStatus::Disconnected);
 	QVERIFY(settings.reconnect());
-	// lateBody содержит отличимый поздний снимок, который не должен примениться после отключения.
-	const QByteArray lateBody = R"({"cursor":"late-recovery-anchor","sessions":[],"gpu":null})";
-	if (recovery.socket)
-		recovery.socket->write("HTTP/1.1 200 Response\r\nContent-Type: application/json\r\nContent-Length: " +
-				       QByteArray::number(lateBody.size()) + "\r\n\r\n" + lateBody);
-	QTRY_VERIFY_WITH_TIMEOUT(recovery.socket.isNull(), 2000);
+	QTRY_COMPARE_WITH_TIMEOUT(socketDisconnected.size(), 1, 2000);
 	// retryWindow ограничивает отрицательное наблюдение окном длиннее следующей минимальной паузы retry.
 	QTimer retryWindow;
 	retryWindow.setSingleShot(true);
 	retryWindow.start(2400);
 	QTRY_VERIFY_WITH_TIMEOUT(!retryWindow.isActive(), 3500);
 	QCOMPARE(state.connectionStatus(), ConnectionStatus::Disconnected);
-	QVERIFY(state.runtime().cursor != QStringLiteral("late-recovery-anchor"));
+	QCOMPARE(state.runtime().cursor, QStringLiteral("opaque-anchor"));
 	QCOMPARE(server.requests.size(), requestsBeforeCancel);
 	QCOMPARE(requestCount(server, "/api/v1/events/snapshot"), 2);
 	QCOMPARE(requestCount(server, "/api/v1/events?"), 1);
 	QVERIFY(readOnly(server));
+	controller.shutdown();
+}
+
+void ConnectionControllerTest::explicitDisconnectDiscardsReceivedRecoverySnapshot()
+{
+	// temp изолирует файл настроек внутри рабочей копии проекта.
+	WorkspaceTemp temp(QStringLiteral("discard-recovery-snapshot"));
+	QVERIFY(temp.isValid());
+	// server выдаёт снимки и отклоняет подписку только на петлевом интерфейсе.
+	HttpServer server;
+	QVERIFY(server.listen());
+	// snapshotCount отличает начальный снимок от восстановительного.
+	int snapshotCount = 0;
+	// recoveryReceived подтверждает, что отключение произошло после декодирования второго снимка.
+	bool recoveryReceived = false;
+	// Обработчик запроса запускает восстановление через HTTP 400 и выдаёт новый курсор во втором снимке.
+	server.handler = [&](const auto &request) {
+		if (request.target.startsWith("/api/v1/events?"))
+			HttpServer::reply(request, "{}", 400);
+		else if (request.target.startsWith("/api/v1/events/snapshot") && ++snapshotCount == 2)
+			replyWithAnchor(request, QStringLiteral("late-recovery-anchor"));
+		else
+			respond(request);
+	};
+	// settings содержит настройки подключения, изолированные от пользовательского профиля.
+	SettingsStore settings(temp.filePath(QStringLiteral("settings.json")));
+	// state хранит состояние связи и курсор последнего применённого снимка.
+	StateStore state;
+	// api принимает и декодирует HTTP-ответы до передачи контроллеру.
+	APIClient api;
+	// events открывает подписку после применения снимка.
+	EventClient events;
+	// controller запускает восстановление после HTTP 400 и принимает ручное отключение.
+	ConnectionController controller(state, settings, api, events);
+	// Обработчик диагностики отключает связь после декодирования второго снимка, до передачи результата.
+	api.setDiagnosticCallback([&](const HttpDiagnostic &diagnostic) {
+		if (diagnostic.route == RouteType::Snapshot && snapshotCount == 2 && diagnostic.status == 200 &&
+		    !diagnostic.error) {
+			recoveryReceived = true;
+			controller.disconnectFromServer();
+		}
+	});
+	controller.observeProfile(FrontendEvent::FinishedLoading, profile());
+	controller.connectToServer(server.origin().toString());
+
+	QTRY_VERIFY_WITH_TIMEOUT(recoveryReceived, 4000);
+	QCOMPARE(state.connectionStatus(), ConnectionStatus::Disconnected);
+	QCOMPARE(state.runtime().cursor, QStringLiteral("opaque-anchor"));
+	QCOMPARE(requestCount(server, "/api/v1/events?"), 1);
 	controller.shutdown();
 }
 
